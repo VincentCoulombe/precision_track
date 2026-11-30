@@ -1,3 +1,5 @@
+# Vendored reference code must stay byte-identical to upstream (see tests/third_party/oc_sort/README.md).
+exclude: ^tests/third_party/
 repos:
   - repo: https://github.com/PyCQA/autoflake
     rev: 2.0.1

@@ -49,6 +49,8 @@ PrecisionTrack currently includes two companion reporitories:
 
 ### [precision_track-ReID](https://github.com/VincentCoulombe/precision_track-ReID) — track using appearance-based subject re-identification
 
+- **Note:** appearance-based re-identification (and the StrongSORT tracker in `precision_track/tracking/strongsort.py`) are extensions added after the work reported in the PrecisionTrack manuscript; they are not used for any of its results.
+
 - **What it does:** trains an **appearance re-identification model** (built on [wildlife-tools](https://github.com/WildlifeDatasets/wildlife-tools); MegaDescriptor/CLIP backbones) from your MOT-dataset crops, then exports an **ONNX (`.onnx` files)**.
 
 - **How it fits in:** point `re_identificator.checkpoint` in [`configs/settings/validation/appearance.yaml`](https://github.com/VincentCoulombe/precision_track/tree/main/configs/settings/validation) at the exported ONNX and set `with_validation: true`. See the [validation configuration guide](https://github.com/VincentCoulombe/precision_track/tree/main/configs/settings/validation) for details.
@@ -566,6 +568,7 @@ Many of our implementations take root from publicly available work. We thank aut
 - [MMDeploy](https://github.com/open-mmlab/mmdeploy)
 - [SAM2](https://github.com/facebookresearch/sam2)
 - [ByteTrack](https://github.com/FoundationVision/ByteTrack)
+- [OC-SORT](https://github.com/noahcao/OC_SORT)
 - [NanoGPT](https://github.com/karpathy/nanoGPT)
 - [Supervision](https://github.com/roboflow/supervision)
 

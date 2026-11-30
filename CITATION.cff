@@ -1,0 +1,56 @@
+cff-version: 1.2.0
+message: "If you use PrecisionTrack, please cite the article below."
+title: "PrecisionTrack"
+type: software
+license: GPL-3.0-only
+repository-code: "https://github.com/VincentCoulombe/precision_track"
+authors:
+  - family-names: Coulombe
+    given-names: Vincent
+    affiliation: "Université Laval"
+  - family-names: Monfared
+    given-names: Mohamad Sadegh
+    affiliation: "Université Laval"
+  - family-names: Aghel
+    given-names: Khadijeh
+    affiliation: "Université Laval"
+  - family-names: Leboulleux
+    given-names: Quentin
+    affiliation: "Université Laval"
+  - family-names: Peralta
+    given-names: Modesto R.
+    name-suffix: III
+    affiliation: "Université Laval"
+  - family-names: Blanchet
+    given-names: F. G.
+    affiliation: "Université de Sherbrooke"
+  - family-names: Gosselin
+    given-names: Benoit
+    affiliation: "Université Laval"
+  - family-names: Labonté
+    given-names: Benoit
+    affiliation: "Université Laval"
+preferred-citation:
+  type: article
+  title: "PrecisionTrack: A Platform for Automated Long-Term Social Behavior Analysis in Naturalized Environments"
+  doi: "10.1101/2024.12.26.630112"
+  journal: "bioRxiv"
+  year: 2026
+  authors:
+    - family-names: Coulombe
+      given-names: Vincent
+    - family-names: Monfared
+      given-names: Mohamad Sadegh
+    - family-names: Aghel
+      given-names: Khadijeh
+    - family-names: Leboulleux
+      given-names: Quentin
+    - family-names: Peralta
+      given-names: Modesto R.
+      name-suffix: III
+    - family-names: Blanchet
+      given-names: F. G.
+    - family-names: Gosselin
+      given-names: Benoit
+    - family-names: Labonté
+      given-names: Benoit
