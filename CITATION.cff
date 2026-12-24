@@ -58,7 +58,7 @@ preferred-citation:
 references:
   - type: dataset
     title: "MICE: a dataset for multi-animal pose estimation, tracking and action recognition in group-housed mice"
-    doi: "10.5281/zenodo.25613432"
+    doi: "10.5281/zenodo.25613431"
     license: MIT
     authors:
       - family-names: Coulombe

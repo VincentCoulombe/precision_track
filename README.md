@@ -657,7 +657,7 @@ Many of our implementations take root from publicly available work. We thank aut
 
 | Record           | Content                                                                                   | Licence   | DOI                                                                |
 | ---------------- | ----------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------ |
-| MICE             | Pose-estimation images, a 20-mouse tracking video and annotated action-recognition videos | MIT       | [10.5281/zenodo.25613432](https://doi.org/10.5281/zenodo.25613432) |
+| MICE             | Pose-estimation images, a 20-mouse tracking video and annotated action-recognition videos | MIT       | [10.5281/zenodo.25613431](https://doi.org/10.5281/zenodo.25613431) |
 | CalMS21-Detected | CalMS21 Task 1 with poses from a PrecisionTrack detector                                  | CC BY 4.0 | [10.5281/zenodo.25613434](https://doi.org/10.5281/zenodo.25613434) |
 | Weights          | Trained PrecisionTrack weights for mice (detection, MART, G-MART)                         | GPL-3.0   | [10.5281/zenodo.25613436](https://doi.org/10.5281/zenodo.25613436) |
 
