@@ -2,6 +2,8 @@ from .byte_track import ByteTrack
 from .ground_truth import GroundTruth, OnlineGroundTruth
 from .motion.dynamic_kalman_filter import DynamicKalmanFilter
 from .motion.kalman_filter import KalmanFilter
+from .motion.ocsort_kalman_filter import OCSortKalmanFilter
+from .ocsort import OCSORT
 from .precision_track import PrecisionTrack
 from .precision_track_re_id import PrecisionTrackReID
 from .search_based_stitching import SearchBasedStitching
@@ -24,4 +26,6 @@ __all__ = [
     "GroundTruth",
     "OnlineGroundTruth",
     "PrecisionTrackReID",
+    "OCSORT",
+    "OCSortKalmanFilter",
 ]

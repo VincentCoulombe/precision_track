@@ -79,6 +79,9 @@ PIPELINE_TOOLS = frozenset({TRACK, BATCH_TRACK_DIRECTORY, CREATE_MOT_DATASET, TE
 AR_TOOLS = frozenset({TRAIN_ACTION_RECOGNITION, TEST_ACTION_RECOGNITION})
 #: Tools that need a real detector checkpoint on disk.
 DETECTOR_TOOLS = PIPELINE_TOOLS | AR_TOOLS
+#: Tools that load a deployed MART/G-MART. ``train_action_recognition`` writes these checkpoints,
+#: so it must not require them to exist beforehand (it would block training on a new dataset).
+MART_CONSUMER_TOOLS = DETECTOR_TOOLS - {TRAIN_ACTION_RECOGNITION}
 #: Tools that resolve the validation configuration (``visualize`` does so via ``load_writers``).
 VALIDATION_TOOLS = PIPELINE_TOOLS | {VISUALIZE}
 
@@ -587,7 +590,7 @@ FIELDS: Sequence[ConfigField] = (
     ConfigField(
         "action_recognition.mart_checkpoint_name",
         _checkpoint_check("action_recognition", "mart_checkpoint_name", allow_empty=False),
-        tools=DETECTOR_TOOLS,
+        tools=MART_CONSUMER_TOOLS,
         when=_ar_on,
     ),
     ConfigField(
@@ -600,7 +603,7 @@ FIELDS: Sequence[ConfigField] = (
     ConfigField(
         "group_action_recognition.gmart_checkpoint_name",
         _checkpoint_check("group_action_recognition", "gmart_checkpoint_name", allow_empty=False),
-        tools=DETECTOR_TOOLS,
+        tools=MART_CONSUMER_TOOLS,
         when=_gar_on,
     ),
     # --- validation ---

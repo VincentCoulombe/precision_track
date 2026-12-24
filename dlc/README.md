@@ -6,20 +6,20 @@
 
 </div>
 
-This directory holds everything needed to benchmark DeepLabCut (DLC) against PrecisionTrack on **the exact same data**. It does three things:
+This directory lets you train DeepLabCut (DLC) on a PrecisionTrack dataset and read its results with PrecisionTrack's tools. It does three things:
 
 1. **Converts** a PrecisionTrack COCO pose dataset into a multi-animal DLC project ([`coco2dlc.py`](coco2dlc.py)), using [SLEAP IO](https://io.sleap.ai/latest/) to parse the COCO side.
 2. **Trains** a DLC model on it ([`train.py`](train.py)), reusing your original train/val split.
-3. **Tracks** a video and writes `tracked_kpts.csv` and `tracked_bboxes.csv` ([`track.py`](track.py)) in the very same format PrecisionTrack writes, so the two systems can be visualized and evaluated side by side.
+3. **Tracks** a video and writes `tracked_kpts.csv` and `tracked_bboxes.csv` ([`track.py`](track.py)) in the very same format PrecisionTrack writes, so the results can be visualized and evaluated with PrecisionTrack.
 
 - **⚠️IMPORTANT⚠️** DeepLabCut **cannot** share PrecisionTrack's environment. Everything in this directory runs in a separate conda environment, described in section 2.
 
-| | PrecisionTrack | DeepLabCut |
-| --- | --- | --- |
-| Python | 3.11 | 3.10 |
-| Deep learning | torch 2.7.1 + ONNX Runtime / TensorRT | torch (pinned by DLC) |
-| numpy | 1.26.0 | resolved by DLC |
-| Where it runs | Docker image (`docker/`) or Colab | the `dlc` conda environment below |
+|               | PrecisionTrack                        | DeepLabCut                        |
+| ------------- | ------------------------------------- | --------------------------------- |
+| Python        | 3.11                                  | 3.10                              |
+| Deep learning | torch 2.7.1 + ONNX Runtime / TensorRT | torch (pinned by DLC)             |
+| numpy         | 1.26.0                                | resolved by DLC                   |
+| Where it runs | Docker image (`docker/`) or Colab     | the `dlc` conda environment below |
 
 Because of that split, [`pt_format.py`](pt_format.py) is a standalone copy of PrecisionTrack's CSV writers that depends on nothing but numpy and pandas. `tests/test_dlc_format_parity.py` (run from the PrecisionTrack environment) asserts it stays byte-identical to `precision_track/outputs/csv.py`.
 
@@ -30,8 +30,9 @@ dlc/
 ├── README.md          # this file
 ├── requirements.txt   # sleap-io, tables, tabulate, PyYAML
 ├── coco2dlc.py        # COCO dataset            -> DLC project
-├── train.py           # DLC project             -> trained model
+├── train.py           # DLC project             -> trained model (bottom-up or top-down)
 ├── track.py           # trained model + video   -> PrecisionTrack CSVs
+├── provenance.py      # run_manifest.json writer (identical copy in ../sleap)
 ├── dlc_io.py          # DLC project writer and tracked-.h5 reader
 ├── pt_format.py       # standalone CsvKeypoints / CsvBoundingBoxes
 ├── video_utils.py     # video resizing helpers
@@ -99,12 +100,11 @@ This creates `projects/mice-coco-<date>/`, containing:
 
 Useful options:
 
-- **<u>--individuals</u>** — number of animals. Defaults to `auto`, i.e. the largest number of annotations found in a single image (20 for the MICE dataset, 6 for the striped-mice one). Pass an explicit integer to cap it.
+- **<u>--individuals</u>** — number of animals. Defaults to `auto`, i.e. the largest number of annotations found in a single image. Pass an explicit integer to cap it.
 - **<u>--symlink</u>** — symlink the images into `labeled-data/` instead of copying them. Saves disk space; keep the source dataset in place.
 - **<u>--videos</u>** — videos to register in the project's `video_sets`. Optional: DLC only needs them for its own frame-extraction workflow, which this pipeline replaces.
 - **<u>--splits</u>** — which annotation files to convert. Defaults to `train val`.
-
-- **⚠️IMPORTANT⚠️** PrecisionTrack's COCO datasets carry **no track IDs**, so instances are assigned to `individual1..individualN` in annotation order and `identity` is left `false` in `config.yaml`. This is correct for multi-animal DLC — it assembles animals from part-affinity fields, which does not need consistent identities across frames — but it does mean DLC's optional identity head is not trained. Only pass `--identity` if your annotations really do carry persistent identities.
+  .
 
 - **Note:** Keypoints marked as not visible in COCO (visibility flag `0`) become `NaN`, which is how DLC represents an unlabelled bodypart. Both the `0/1` and `0/2` visibility conventions are handled.
 
@@ -120,7 +120,12 @@ python train.py --project projects/mice-coco-<date>/config.yaml --net-type resne
 2. `train_network`.
 3. `evaluate_network`, which prints RMSE and mAP.
 
-Useful options: `--batch-size` (default 8), `--save-epochs` (snapshot interval, default 25), `--device` (e.g. `cuda:0`), `--shuffle` (default 1), `--skip-training-dataset` to reuse an existing shuffle, and `--skip-evaluation`.
+Useful options: `--epochs` / `--batch-size` (override the model recipe's own values; left out, each model keeps DLC's recipe, e.g. 200 epochs / batch 8 for bottom-up models and 400 / 32 for RTMPose), `--save-epochs` (snapshot interval, default 25), `--device` (e.g. `cuda:0`), `--shuffle` (default 1), `--skip-training-dataset` to reuse an existing shuffle, and `--skip-evaluation`.
+
+Top-down models (`rtmpose_s/m/x`, `top_down_*`) also need a detector: `--detector-type fasterrcnn_resnet50_fpn_v2` (or `ssdlite`, `fasterrcnn_mobilenet_v3_large_fpn`), `--detector-epochs`, `--detector-batch-size`, and `--detector-snapshot <snapshot-detector-*.pt>` to reuse a detector trained in another shuffle instead of training a new one. Every run writes `run_manifest.json` (command, git commit + diff, `pip freeze`, GPU, input md5s) into the shuffle's `train/` folder.
+
+- **Note:** `train.py` restores a top-down recipe's own crop size. DLC 3.0.1 merges the generic top-down augmentation (256×256 crops) over the recipe, which breaks `rtmpose_x` (384×384 crops, head sized for them).
+- **⚠️IMPORTANT⚠️** Run the `dlc` environment with `PYTHONNOUSERSITE=1`. Python 3.10 user site-packages (`~/.local/lib/python3.10`) otherwise shadow the env's own packages and can load CUDA libraries that do not match the env's torch.
 
 - **Note:** `resnet_50` is DLC's default multi-animal backbone on the PyTorch engine. Other options (`dekr_w32`, `top_down_resnet_50`, …) depend on your installed version; list them with `python -c "from deeplabcut.pose_estimation_pytorch import available_models; print(available_models())"`.
 
@@ -132,20 +137,11 @@ python track.py ../assets/20mice.avi \
     --n-tracks 20 --out-dir ../work_dir/20mice --img-size 640 640
 ```
 
-This runs `analyze_videos(..., auto_track=True)` (pose estimation, tracklet conversion and stitching in one call), reports its speed, then converts DLC's tracked `.h5` into PrecisionTrack CSVs. The speed report looks like this (numbers are illustrative):
-
-```text
-| DeepLabCut: analyze_videos | Value    |
-|----------------------------|----------|
-| Frames                     | 1471     |
-| Total time (s)             | 34.951   |
-| Latency per frame (ms)     | 23.760   |
-| Throughput (FPS)           | 42.089   |
-```
+This runs `analyze_videos(..., auto_track=True)` (pose estimation, tracklet conversion and stitching in one call), reports its speed, then converts DLC's tracked `.h5` into PrecisionTrack CSVs.
 
 Useful options:
 
-- **<u>--img-size</u>** — `HEIGHT WIDTH` to rescale the video to before tracking. DLC does not resize internally, so matching the resolution your PrecisionTrack model was trained on is what makes a speed comparison fair. Output coordinates are rescaled back to the source resolution automatically.
+- **<u>--img-size</u>** — `HEIGHT WIDTH` to rescale the video to before tracking. DLC does not resize internally; matching the resolution your PrecisionTrack model was trained on gives both the same input. Output coordinates are rescaled back to the source resolution automatically.
 - **<u>--n-tracks</u>** — number of animals to stitch. Defaults to the project's `individuals` count.
 - **<u>--bbox-format</u>** — `cxcywh` (default) or `xywh`. See section 8.
 - **<u>--pcutoff</u>** — drop keypoints below this likelihood. Defaults to `0`, keeping everything.
@@ -155,10 +151,10 @@ Useful options:
 
 Both files follow PrecisionTrack's MOT-style CSV layout: three identifier columns (`frame_id`, `class_id`, `instance_id`) followed by the payload. They are named exactly as PrecisionTrack's own tracking outputs.
 
-| File | Header | PrecisionTrack equivalent |
-| --- | --- | --- |
-| `tracked_kpts.csv` | `frame_id,class_id,instance_id,x0,y0,score0,x1,y1,score1,...` | `CsvKeypoints` |
-| `tracked_bboxes.csv` | `frame_id,class_id,instance_id,cx,cy,w,h,score` | `CsvBoundingBoxes` |
+| File                 | Header                                                        | PrecisionTrack equivalent |
+| -------------------- | ------------------------------------------------------------- | ------------------------- |
+| `tracked_kpts.csv`   | `frame_id,class_id,instance_id,x0,y0,score0,x1,y1,score1,...` | `CsvKeypoints`            |
+| `tracked_bboxes.csv` | `frame_id,class_id,instance_id,cx,cy,w,h,score`               | `CsvBoundingBoxes`        |
 
 `instance_id` is the index of the DLC individual the tracklet stitcher assigned, and is stable across frames. `class_id` is always `0`: DLC projects hold a single class.
 
@@ -175,7 +171,7 @@ cd tools
 python visualize.py ../assets/20mice.avi ../work_dir/20mice/dlc_vis.mp4
 ```
 
-For MOT evaluation, feed `tracked_bboxes.csv` straight to `evaluate_mot` — **keep the default `cxcywh`**. `Evaluator.update` reformats the predictions from `cxcywh` to `xywh` itself; it is the *ground-truth* file that must already be `xywh` (`frame_id,class_id,instance_id,x,y,w,h,score`, as validated by `assert_mot_file_is_ok`).
+For MOT evaluation, feed `tracked_bboxes.csv` straight to `evaluate_mot` — **keep the default `cxcywh`**. `Evaluator.update` reformats the predictions from `cxcywh` to `xywh` itself; it is the _ground-truth_ file that must already be `xywh` (`frame_id,class_id,instance_id,x,y,w,h,score`, as validated by `assert_mot_file_is_ok`).
 
 ```python
 from precision_track.evaluation.utils.mot import evaluate_mot
@@ -189,17 +185,3 @@ evaluate_mot(
 ```
 
 `--bbox-format xywh` exists for the other direction — producing a ground-truth-shaped file, or feeding external MOT tooling that expects the `x,y,w,h` layout. Do not pass it for `result_path`, or every box will be shifted by half its width and height.
-
-## Troubleshooting
-
-- **`No tracked DLC output (_el.h5/_bx.h5/_sk.h5) found`** — `analyze_videos` produced detections but no stitched tracks. Confirm it ran with `auto_track=True` (the default here) and that `--n-tracks` is at least 1.
-- **`Cannot open the video file!` during conversion** — DLC could not read a video passed to `--videos`. The project is still created, without a `video_sets` entry; this does not affect training or tracking.
-- **`HDF5 ... tables` errors** — `pip install tables` (already in `requirements.txt`).
-- **`Image ... appears in more than one split`** — your `train.json` and `val.json` overlap. DLC cannot hold the same image twice; fix the dataset split.
-- **CUDA out of memory during training** — lower `--batch-size`.
-
-## Caveats when comparing against PrecisionTrack
-
-- DLC is trained without identities (see section 4), so identity-aware metrics measure the tracklet stitcher alone.
-- Bounding boxes are keypoint-derived, not predicted (see section 7).
-- DLC does not resize frames during inference. Always pass `--img-size` matching your PrecisionTrack input resolution before comparing throughput.

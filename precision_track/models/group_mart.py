@@ -398,11 +398,33 @@ class RelationshipDetectionPoseBaselineModel(RelationshipDetectionBaselineModel)
         **kwargs,
     ) -> Union[Tensor, Tuple[Tensor], dict]:
         if mode in ("loss", "predict"):
-            return self.predict((features, poses, dynamics, None, None, keypoint_priors))
+            return self.predict((features, poses, dynamics, distance_priors, keypoint_priors))
         raise RuntimeError(f'Invalid mode "{mode}". Only supports loss and predict.')
+
+    @staticmethod
+    def pair_distances(keypoint_priors: Tensor, distance_priors: Optional[Tensor] = None) -> Tensor:
+        """Per-pair distance used by the heuristic: the closest visible user-defined keypoint pair.
+
+        Gated priors (occluded keypoints) are encoded as 0 and are treated as missing, not as
+        "closest". Pairs without any visible keypoint pair fall back to the ungated distance
+        prior when available. Self-pairs are excluded (inf).
+        """
+        if keypoint_priors.ndim == 3:
+            keypoint_priors = keypoint_priors.unsqueeze(0)
+        inf = float("inf")
+        pair_dists = keypoint_priors.masked_fill(keypoint_priors <= 0, inf).min(dim=-1)[0]
+        if distance_priors is not None:
+            if distance_priors.ndim == 2:
+                distance_priors = distance_priors.unsqueeze(0)
+            distance_priors = distance_priors.to(pair_dists)
+            pair_dists = torch.where(torch.isinf(pair_dists), distance_priors, pair_dists)
+        N = pair_dists.shape[-1]
+        diag = torch.eye(N, dtype=torch.bool, device=pair_dists.device)
+        return pair_dists.masked_fill(diag.unsqueeze(0), inf)
 
     def predict(self, inputs: Tuple[Tensor], data_samples: List[PoseDataSample] = None) -> GMARTPredictions:
         features, poses, dynamics = inputs[:3]
+        distance_priors = inputs[3] if len(inputs) > 4 else None
         keypoint_priors = inputs[-1]
         if len(features.shape) == 3:
             N, T, _ = features.shape
@@ -420,20 +442,14 @@ class RelationshipDetectionPoseBaselineModel(RelationshipDetectionBaselineModel)
             )
 
         preds = torch.argmax(probs, dim=-1).to("cpu")
-        query_idx = torch.where(preds == self.actions_of_interest)[0].to(device)
         edge_probs = torch.zeros(B, N, N, device=device)
-        _idx = torch.arange(N, device=device)
-        diag = _idx.unsqueeze(0) == _idx.unsqueeze(1)
-        keypoint_priors = keypoint_priors.masked_fill(diag.unsqueeze(0).unsqueeze(-1), float("inf"))
-        if len(query_idx) > 0:
-            keypoint_priors_of_interest = keypoint_priors[:, query_idx, ...]
-            rel_idx = keypoint_priors_of_interest.min(dim=-1)[0].argmin(dim=-1)
-
-            if query_idx.dim() == 1:
-                query_idx = query_idx.unsqueeze(0)
-            for batch in range(B):
-                for b_rel_idx, b_query_idx in zip(rel_idx[batch], query_idx[batch]):
-                    edge_probs[batch, b_query_idx, b_rel_idx] = 1
+        pair_dists = self.pair_distances(keypoint_priors.to(device), distance_priors.to(device) if distance_priors is not None else None)
+        is_query = torch.isin(preds.view(B, N), self.actions_of_interest)
+        for batch in range(B):
+            for query in torch.where(is_query[batch])[0].tolist():
+                row = pair_dists[batch, query]
+                if torch.isfinite(row).any():
+                    edge_probs[batch, query, row.argmin()] = 1
 
         node_emb = torch.zeros(B, N, 1, device=device)
 

@@ -50,7 +50,7 @@ class ONNXRuntime(InferenceOnlyRuntime):
             self.dynamic_dims_per_input.append(dyn)
 
         self.checkpoint = checkpoint
-        self._live_inputs: List[ort.OrtValue] = []
+        self._live_inputs: List[Union[torch.Tensor, ort.OrtValue]] = []
 
         self._assert_runtime()
 
@@ -128,13 +128,15 @@ class ONNXRuntime(InferenceOnlyRuntime):
             self.input_shapes[idx] = torch.Size(list(t.shape[:n_dyn]) + static_template)
             self.running_batch = t.shape[0]
 
-            ort_value = ort.OrtValue.ortvalue_from_numpy(
-                t.detach().to(self.torch_dtype).cpu().contiguous().numpy(),
-                self.device,
-                self.device_id,
-            )
-            self.io_binding.bind_ortvalue_input(name, ort_value)
-            self._live_inputs.append(ort_value)  # keep the pointers alive troughout gc...
+            t = t.detach().to(device=self.device, dtype=self.torch_dtype).contiguous()
+            if "cuda" in self.device:
+                # Bind the CUDA tensor's own memory, no round trip through the host.
+                self.io_binding.bind_input(name, "cuda", self.device_id, self.numpy_dtype, tuple(t.shape), t.data_ptr())
+                self._live_inputs.append(t)  # keep the pointers alive troughout gc...
+            else:
+                ort_value = ort.OrtValue.ortvalue_from_numpy(t.numpy(), self.device, self.device_id)
+                self.io_binding.bind_ortvalue_input(name, ort_value)
+                self._live_inputs.append(ort_value)  # keep the pointers alive troughout gc...
 
     def _bind_outputs(self):
         for name in self.output_names:

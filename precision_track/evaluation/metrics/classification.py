@@ -324,28 +324,31 @@ class GroupActionRecognitionMetrics(MultiClassActionRecognitionMetrics):
 
         for b, ds in enumerate(data_batch["data_samples"]):
             valid_mask = ds.pred_track_instances.valid_mask.bool()
-            group_matrix = ds.gt_instance_labels.group_action_matrix[valid_mask][:, valid_mask]
-            node_labels = ds.gt_instance_labels.node_labels[:, -1][valid_mask]
+            valid_mask = valid_mask.cpu()
+            if not valid_mask.any():  # Nobody was detected on this frame: nothing to score.
+                continue
+            group_matrix = ds.gt_instance_labels.group_action_matrix.cpu()[valid_mask][:, valid_mask]
+            node_labels = ds.gt_instance_labels.node_labels[:, -1].cpu()[valid_mask]
 
-            node_probs = encoded_node_probs[b][valid_mask].cpu()
+            node_probs = encoded_node_probs[b].cpu()[valid_mask]
             node_pred_b = torch.argmax(node_probs, dim=-1)
-            edge_probs_valid = edge_probs[b][valid_mask][:, valid_mask].cpu()
-            edge_probs_b, edge_pred_b = torch.max(edge_probs_valid, dim=-1)
-            conf_edge_pred = edge_probs_b > 0.5
+            edge_probs_valid = edge_probs[b].cpu()[valid_mask][:, valid_mask]
 
             gt_valid = node_labels >= 0
             node_labels = node_labels[gt_valid]
             node_probs = node_probs[gt_valid]
             node_pred_b = node_pred_b[gt_valid]
-            edge_pred_b = edge_pred_b[gt_valid]
-            conf_edge_pred = conf_edge_pred[gt_valid]
-            group_matrix = group_matrix[gt_valid][:, gt_valid]
+            # Only annotated anchors (rows) are scored, but their partners (columns) may be unannotated subjects
+            # (metainfo "ignored_actions"), so the columns keep every valid subject.
+            anchor_rows = torch.where(gt_valid)[0]
+            group_matrix = group_matrix[gt_valid]
+            edge_probs_valid = edge_probs_valid[gt_valid]
 
-            node_gt_is_social = torch.isin(node_labels, torch.tensor(self.group_actions, dtype=node_pred_b.dtype, device=node_pred_b.device))
-
-            gt_edges = torch.argmax(group_matrix, dim=-1).cpu()[node_gt_is_social]
-            edge_pred_b[~conf_edge_pred] = -1
-            edge_pred_b = edge_pred_b[node_gt_is_social]
+            # Relationships are scored as binary labels over every valid directed pair (i, j), i != j.
+            off_diag = torch.ones_like(group_matrix, dtype=torch.bool)
+            off_diag[torch.arange(anchor_rows.numel()), anchor_rows] = False
+            gt_edges = (group_matrix >= 0)[off_diag].long()
+            edge_pred_b = (edge_probs_valid > 0.5)[off_diag].long()
 
             ce_per_node = F.cross_entropy(node_probs, node_labels, reduction="none")
 
@@ -359,7 +362,7 @@ class GroupActionRecognitionMetrics(MultiClassActionRecognitionMetrics):
 
             social_classification = []
             if social_logits is not None:
-                social_probs_gt_valid = social_logits[b][valid_mask].cpu()[gt_valid]
+                social_probs_gt_valid = social_logits[b].cpu()[valid_mask][gt_valid]
                 max_probs, pred_classes = social_probs_gt_valid.max(dim=-1)
                 social_classification = list(
                     zip(

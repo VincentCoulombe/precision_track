@@ -58,7 +58,7 @@ Before calling each tool. Else, PyTorch might create a segfault error (internal 
 
   - `create_mot_dataset.py` — Batch-track every video of a **MOT-style dataset** to automatically generate **MOT-formatted bounding boxes annotations**.
 
-  - `batch_track_directory.py` — Run the **full configured tracking pipeline** (and every enabled downstream task) on **every video inside a directory**.
+  - `batch_track_directory.py` — Run the **full configured tracking pipeline** (and every enabled downstream task) on **every video of a directory or of a list**. Resumable, with progress & ETA.
 
   - `visualize.py` — Render tracking + action recognition from MOT outputs.
 
@@ -234,23 +234,49 @@ Before calling each tool. Else, PyTorch might create a segfault error (internal 
 
 ---
 
-## 8) batch_track_directory.py — track every video in a directory
+## 8) batch_track_directory.py — track many videos (resumable)
 
-- **Purpose:** Run the **full configured tracking pipeline** on **every video inside a directory**.
+- **Purpose:** Run a **fully configured tracking pipeline** on **a batch of videos**. Either every video of a directory, or the videos of a list.
 
-- **Inputs:**
-  - `directory` (positional) — path to the directory containing the videos to track. Recognized extensions: `.mp4, .avi, .mov, .mkv, .mpg, .mpeg`.
-  - `--recursive` — set to `true` to also track videos in sub-directories. Default to `false`.
-  - `--restart-tracker-instance` — set to `false` to have **one single tracker instance** track the whole directory so that **track IDs stay consistent across the videos**. Set to `true` (the default) to build a **fresh tracker for every video** (IDs restart at `1` per video, current behaviour).
+- **Inputs:** provide **either** a directory **or** a list of videos.
+  - `directory` (positional) — directory containing the videos to track. Recognized extensions: `.mp4, .avi, .mov, .mkv, .mpg, .mpeg`. Videos are tracked in **natural order** (`part2` before `part10`). Hidden files (e.g. macOS `._clip.mp4`) are ignored.
+  - `--videos-list` — a text file listing the videos to track, **one path per line**, tracked **in the order of the file**. `#` starts a comment; relative paths are resolved from the list file's directory:
 
-- **Outputs:** For each video, the same set of files `track.py` produces, written to a **per-video sub-directory** of your `saving_directory`: `<saving_directory>/<video_name>/`. Keeping each video in its own sub-directory avoids the mixed-output pitfall described in the [Tracking parameters](https://github.com/VincentCoulombe/precision_track/tree/main/configs) guide and keeps every run cleanly separated for the **visualization tool**.
+    ```text
+    # session_1, both cameras
+    cam1/2025-01-12_part1.mp4
+    cam1/2025-01-12_part2.mp4
+    /data/recordings/cam2_2025-01-12.mp4
+    ```
 
-- **⚠️IMPORTANT⚠️ — about `--restart-tracker-instance=false`:** This mode is meant for **one long recording that was split into consecutive sub-videos**. It takes for granted that every video in the directory is a **frame-by-frame follow-up of the previous one** (the tracker carries its IDs, motion and appearance state across the video boundaries, treating the whole directory as a single continuous recording). **If the videos are not consecutive fragments of the same recording, the results can be really bad** — tracks will be mismatched across videos. Leave it at the default (`true`) unless your directory really is one recording chopped into parts.
+  - `--recursive` — set to `true` to also track the videos of the sub-directories (directory only). Default to `false`.
+  - `--restart-tracker-instance` — set to `false` to have **one tracker span all the videos**, so that **track IDs stay consistent across them** (this is for tracking over one long recording split into consecutive videos, see below). Default to `true` (every video is tracked independently by default).
+  - `--force` — set to `true` to re-track every video, including those a previous run already completed. Default to `false`.
 
-- **Known limitations of `--restart-tracker-instance=false`:**
-  - **All videos must share the same resolution.** A differing resolution raises a hard error when tracking runs pipelined (the default on machines with 3+ physical CPU cores) and a warning otherwise.
+- **Outputs:** For each video, the same set of files `track.py` produces, written to a **per-video sub-directory** of your `saving_directory`: `<saving_directory>/<video_name>/`. Keeping each video in its own sub-directory avoids the mixed-output pitfall described in the [Tracking parameters](https://github.com/VincentCoulombe/precision_track/tree/main/configs) guide and keeps every run cleanly separated for the **visualization tool**. Each sub-directory also receives a `batch_track.json` file, written once all of the video's outputs are saved (see **Resuming**). Two videos sharing the same file name would write into the same sub-directory: the batch refuses to start and lists them, so you can rename them.
+
+- **Before starting**, every video is checked (it exists, opens and contains frames), so a typo or a corrupted file is reported right away instead of hours into the batch.
+
+- **Progress & ETA:** each video's start and end prints the batch's progress, the measured throughput and the estimated remaining time:
+
+  ```text
+  [3/20] part3.mp4 done in 4m12s (121 fps) | batch 15% | 118 fps | ETA 1h11m
+  ```
+
+  A summary is printed at the end (videos tracked, skipped, failed, and continuity warnings).
+
+- **Resuming:** simply **run the same command again**. Videos whose `batch_track.json` is present (and whose video file did not change since) are skipped; the batch continues with the remaining ones. A video interrupted mid-way is tracked again from its start. If your configuration changed since a video was tracked, a warning tells you so (use `--force=true` to redo it).
+
+- **Failures:** with independent videos (the default), a video that fails (e.g. a corrupted file) is reported and the batch **moves on to the next one**. The summary lists the failures and the command exits with an error code; running it again retries only what did not complete. A file that ends early (truncated or partly corrupt) is tracked up to where it can be read, with an `INCOMPLETE` warning in the summary.
+
+- **Throughput:** the models are loaded **once** for the whole batch (they are not reloaded between videos), and the next frames, including the first frames of the next video, are decoded in the background while the GPU works.
+
+- **⚠️IMPORTANT⚠️ — about `--restart-tracker-instance=false`:** This mode is meant for **one long recording that was split into consecutive sub-videos**, given **in order** (natural order of their names, or the order of your list). It takes for granted that every video is a **frame-by-frame follow-up of the previous one**: the tracker carries its IDs, motion and appearance state across the video boundaries, treating all the videos as one continuous recording. **If the videos are not consecutive fragments of the same recording, the results can be really bad**: tracks will be mismatched across videos. Leave it at the default (`true`) unless your videos really are one recording chopped into parts.
+  - **Continuity check:** at each video boundary, the tracker verifies that the subjects tracked at the end of the previous video are found again in the first frames of the next one. If some are lost while new IDs appear in their place (missing frames, wrong order, or another recording), a **warning** names the two videos, e.g. `Continuity check part2.mp4 -> part3.mp4: 4 of the 20 tracks carried over from the previous video were not found again within its first 5 frames, and 4 new ID(s) appeared.` A gap of a frame or two that the tracker bridges without losing anyone is not reported, since identities stay continuous.
+  - **Exact resume:** the tracker's state is saved after every video (`tracker_state.*.pkl` in its sub-directory, next to `batch_track.json`), so an interrupted batch resumes from the last completed video with **exactly** the state it had then (identities, motion, appearance and action-recognition context): the results are the same as an uninterrupted run. Appending new parts to the list later continues the same chain.
+  - **A failure stops the batch** in this mode, since the next videos depend on the failed one. Fix the problem and run the same command again: it resumes from the failed video.
+  - **All videos must share the same resolution.** A differing resolution raises an error when tracking runs pipelined (the default on machines with 3+ physical CPU cores) and a warning otherwise. Differing frame rates raise a warning.
   - **Track IDs keep counting up across videos.** Since the ID counters are never reset, the first ID of the second video continues from where the first video left off (e.g. it may start at `7`, not `1`). This is intended so a subject keeps the same ID across the whole recording.
-  - **Offline correction refinement runs per video without cross-video identity state** when tracking is pipelined (same behaviour as a single pipelined `track.py` run).
 
 - **Examples**
 
@@ -261,8 +287,17 @@ Before calling each tool. Else, PyTorch might create a segfault error (internal 
   <!-- Track every video in the directory and all its sub-directories. -->
   python batch_track_directory.py ../recordings/ --recursive=true
 
+  <!-- Track the videos of a list, in its order. -->
+  python batch_track_directory.py --videos-list ../recordings/to_track.txt
+
   <!-- One long recording split into parts: keep IDs consistent across the sub-videos. -->
   python batch_track_directory.py ../recordings/session_1/ --restart-tracker-instance=false
+
+  <!-- The batch was interrupted: run the same command again to resume it. -->
+  python batch_track_directory.py ../recordings/session_1/ --restart-tracker-instance=false
+
+  <!-- Re-track everything (e.g. after changing the configuration). -->
+  python batch_track_directory.py ../recordings/session_1/ --force=true
   ```
 
 ---

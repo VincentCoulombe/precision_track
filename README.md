@@ -104,7 +104,7 @@ See the [Web UI](#web-ui) section to get started.
 The **easiest way** to use PrecisionTrack is its built-in Web UI: a local, single-user browser app that runs in the **same Python environment as PrecisionTrack** (it imports `precision_track` to validate your setup exactly the way the tools will). It is the recommended path for getting started — the CLI and `tools/` remain available for advanced or scripted workflows.
 
 ```bash
-pip install -r requirements/web.txt
+pip install -r requirements/web.txt      # or, in a uv environment: uv pip install -r requirements/web.txt
 python -m web_ui            # serves http://127.0.0.1:8000 and opens your browser
 ```
 
@@ -145,6 +145,7 @@ This file
 
 ### Installation-related Documentation
 
+- [Section 5.3 of this file](#53-package-installation) — install with uv or Docker
 - `docker/README.md`
 
 ### Configuration-related Documentation
@@ -162,7 +163,7 @@ This file
 
 - `tools/README.md`
 
-### Benchmarking-related Documentation
+### DeepLabCut / SLEAP interoperability
 
 - `dlc/README.md` — train a DeepLabCut model on your PrecisionTrack dataset and track with it
 - `sleap/README.md` — train a SLEAP model on your PrecisionTrack dataset and track with it
@@ -329,7 +330,7 @@ Using our [COLAB Notebooks](https://github.com/VincentCoulombe/precision_track/t
 Open [Administrator PowerShell](https://www.youtube.com/watch%3Fv%3DUegCqUZcnq8&ved=2ahUKEwi9q-Dw46aPAxUTwvACHSz9GHsQ3aoNegQIFxAO&usg=AOvVaw3UJ0yzE6YAWzjWEyuyx5py) → run:
 
 ```powershell
-wsl --install
+wsl --install
 ```
 
 Reboot your computer.
@@ -343,7 +344,109 @@ If WSL is not launching, check the following:
 **All subsequent commands** are run **inside your WSL (Ubuntu) terminal**.
 If a command is denied, prefix with **sudo** (e.g., `sudo apt-get update`). Doing so, the system will ask you for your password.
 
-#### 5.2.1) Install Docker (inside WSL/Ubuntu)
+#### 5.2) Ensure your machine is CUDA-accelerated (for GPU use)
+
+Running PrecisionTrack on CPU only? You can skip this sub-section.
+
+##### 5.2.1) Check for an NVIDIA GPU and driver
+
+First, ensure that your machine contains an NVIDIA Graphic Processor Unit (GPU) with at least 8GB of VRAM.
+
+In your terminal (inside WSL for Windows users):
+
+```bash
+  sudo nvidia-smi
+```
+
+- If you see your GPU and a CUDA version as well as its specifications such the number of tensor cores and the amount of VRAM, you’re good.
+- If not: install the latest [NVIDIA driver](https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/index.html). Windows users: install the Windows driver (do not install a Linux driver inside WSL), then run `wsl --update` and try again.
+
+#### 5.3) Package installation
+
+PrecisionTrack can be installed in two ways. **Choose one**:
+
+- **uv (native install)**: PrecisionTrack runs directly on your machine, in a Python virtual environment managed by [uv](https://docs.astral.sh/uv/). It is lighter and faster to set up, and there is no container between you and your files. It requires a few system packages and, for GPU use, a CUDA 12.x toolkit. Recommended if you plan on using PrecisionTrack locally.
+- **Docker**: PrecisionTrack runs in an isolated, pre-built container. Nothing but Docker (and, for GPU use, the NVIDIA driver and Container Toolkit) is installed on the machine, and the environment is identical everywhere. Recommended if you want the most hands-off, reproducible setup and if you plan to use PrecisionTrack on a remote compute cluster.
+
+Whichever option you choose, start by cloning the repository.
+
+You are going to need Git to clone this repository locally.
+
+- [How to install Git on Windows](https://www.youtube.com/watch%3Fv%3Dt2-l3WvWvqg&ved=2ahUKEwiHu-OdtYiPAxV0rYkEHSFYMdAQ3aoNegQIExAO&usg=AOvVaw2BD43-Xq8afuWQ8HnbJxjv)
+
+- **Important** We recommend choosing a stable, memorable path, since this folder will become your main workspace. A sensible choice would be to clone PrecisionTrack in your `C:\Users\<YourUser>\Documents` directory.
+
+- **Important 2** (Windows users only) Your `C:\Users\<YourUser>\Documents` Windows directory is reachable from inside your WSL instance under the `/mnt/c/Users/<YourUser>/Documents` directory.
+
+```bash
+  sudo apt-get install -y git
+  cd /mnt/c/Users/<YourUser>/Documents   # choose a meaningful workspace directory
+  git clone https://github.com/VincentCoulombe/precision_track.git
+  cd precision_track
+```
+
+##### 5.3.1) Option A — uv (native install)
+
+**Step 1 — Install the system packages**
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential git ffmpeg libgl1 libglib2.0-0
+```
+
+**GPU only:** PrecisionTrack's CUDA dependencies include `pycuda`, which is compiled during the installation and therefore needs a [CUDA 12.x toolkit](https://developer.nvidia.com/cuda-downloads) (Linux → Ubuntu, or Linux → WSL-Ubuntu for Windows users). Check that its compiler is available:
+
+```bash
+nvcc --version   # if not found: export PATH=/usr/local/cuda/bin:$PATH
+```
+
+**Step 2 — Install uv** (once), then restart your terminal:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+**Step 3 — Create and activate the virtual environment** (from the `precision_track` directory):
+
+```bash
+uv venv --python 3.11
+source .venv/bin/activate
+```
+
+uv downloads Python 3.11 for you if it is not already on your machine.
+
+**Step 4 — Install PyTorch** (choose one):
+
+```bash
+# GPU (CUDA 12.8)
+uv pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128
+
+# CPU only
+uv pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cpu
+```
+
+**Step 5 — Install PrecisionTrack** (choose the one matching Step 4):
+
+```bash
+uv pip install -e ".[cuda,test]"   # GPU
+uv pip install -e ".[cpu,test]"    # CPU only
+```
+
+**Step 6 — Verify the installation**
+
+```bash
+python -c "import torch, precision_track; print('torch', torch.__version__, '| CUDA available:', torch.cuda.is_available())"
+```
+
+GPU users should see `CUDA available: True`.
+
+**Each session:** `cd` into the `precision_track` directory and run `source .venv/bin/activate`. CPU-only users should also run `export ATEN_CPU_CAPABILITY=default`.
+
+Since PrecisionTrack runs directly on your machine, your datasets, videos and outputs can live anywhere on it.
+
+##### 5.3.2) Option B — Docker
+
+###### 5.3.2.1) Install Docker (inside WSL/Ubuntu)
 
 To install [Docker](https://www.youtube.com/watch%3Fv%3Datb4nL-wI_M&ved=2ahUKEwj5men36qaPAxW7l4kEHZyuLZU4ChDdqg16BAgVEA4&usg=AOvVaw3w6GndpM3xsu3cwUr7s2rk), simply run the following:
 
@@ -369,7 +472,7 @@ Verify your installation by running:
 sudo docker run hello-world
 ```
 
-#### 5.2.2) Install Docker (inside Windows)
+###### 5.3.2.2) Install Docker (inside Windows) - **Windows users only**
 
 1. [Install Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)
 2. Open Docker Desktop
@@ -379,22 +482,7 @@ sudo docker run hello-world
 </div>
 4. Apply/restart
 
-### 5.3) Ensure your machine is CUDA-accelerated (for GPU use)
-
-##### 5.3.1) Check for an NVIDIA GPU and driver
-
-First, ensure that your machine contains an NVIDIA Graphic Processor Unit (GPU) with at least 8BG of VRAM.
-
-Inside WSL:
-
-```bash
-  sudo nvidia-smi
-```
-
-- If you see your GPU and a CUDA version as well as its specifications such the number of tensor cores and the amount of VRAM, you’re good.
-- If not: install the latest Windows [NVIDIA driver](<(https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/index.html)>) (do not install a Linux driver inside WSL), then wsl --update and try again.
-
-##### 5.3.2) Allow Docker containers to access your NVIDIA GPU
+###### 5.3.2.3) Allow Docker containers to access your NVIDIA GPU (for GPU use)
 
 Run the following bash command in your terminal:
 
@@ -421,26 +509,7 @@ Test GPU inside a container:
 sudo docker run --rm --gpus all nvidia/cuda:12.8.0-base-ubuntu22.04 nvidia-smi
 ```
 
-#### 5.4) Clone the PrecisionTrack repository
-
-You are going to need Git to clone this repository locally.
-
-- [How to install Git on Windows](https://www.youtube.com/watch%3Fv%3Dt2-l3WvWvqg&ved=2ahUKEwiHu-OdtYiPAxV0rYkEHSFYMdAQ3aoNegQIExAO&usg=AOvVaw2BD43-Xq8afuWQ8HnbJxjv)
-
-Run the following git command in your terminal:
-
-- **Important** We recommend a choosing a stable, memorable path since this folder will be mounted in your Docker container (will be introduced in the next sub-section). thus, will become your main workspace. A sensible choice would be to clone PrecisionTrack in your `C:\Users\<YourUser>\Documents` directory.
-
-- **Important 2** (Windows users only) Your `C:\Users\<YourUser>\Documents` Windows directory is reachable from inside your WSL instance under the `/mnt/c/Users/<YourUser>/Documents` directory.
-
-```bash
-  sudo apt-get install -y git
-  cd /mnt/c/Users/<YourUser>/Documents   # choose a meaningful workspace directory
-  git clone https://github.com/VincentCoulombe/precision_track.git
-  cd precision_track
-```
-
-#### 5.5) Setup PrecisionTrack's execution environment
+###### 5.3.2.4) Build and launch the container
 
 **Step 1 — Build the Docker image (once)**
 
@@ -453,7 +522,7 @@ bash ./docker/building_image.sh            # auto-detect (recommended)
 bash ./docker/building_image.sh --cuda     # force CUDA build
 bash ./docker/building_image.sh --cpu      # force CPU build
 bash ./docker/building_image.sh --both     # build both images
-bash ./docker/building_image.sh --skip-tests   # skip post-build sanity checks
+bash ./docker/building_image.sh --test     # also run the test suite after the build (slow)
 ```
 
 **Step 2 — Launch the container (each session)**
@@ -469,7 +538,7 @@ bash ./docker/launching_container.sh --update   # pull latest code before starti
 
 The container stays alive as long as the terminal remains open. Closing it stops the container — no data is lost since all outputs are written directly to your host machine. Re-run the launch command to start a new session. If the requested image does not yet exist, the launch script will build it automatically.
 
-For the full reference (environment variable overrides, troubleshooting, file-layout guide), see the [Docker guide](https://github.com/VincentCoulombe/precision_track/tree/main/docker).
+For the full reference (environment variable overrides, troubleshooting, mounting options), see the [Docker guide](https://github.com/VincentCoulombe/precision_track/tree/main/docker).
 
 **Edit locally, run in Docker**
 
@@ -478,13 +547,26 @@ For the full reference (environment variable overrides, troubleshooting, file-la
 
 **Host-side outputs**: All logs, metrics, checkpoints and results are automatically written to the set working directories on your **host machine**. For example, if you keep the [default working directory](https://github.com/VincentCoulombe/precision_track/tree/main/configs), the outputs will get written inside the `precision_track/work_dir` directory.
 
-**Read/write scope (IMPORTANT)**:
+###### 5.3.2.5) Accessing data outside the repository
 
-- The container has read/write access **only** to your `precision_track` directory.
-- Keep everything under `precision_track/`:
-  - Datasets → `precision_track/datasets/<your datasets>/`
-  - User Configs → `precision_track/configs/user_configs.yaml`
-  - Metadata → `precision_track/configs/metadata/<your metadata file>.py`
+Your datasets, videos and output directories **do not need to live inside** `precision_track/`. The container can only see the host directories that are mounted into it, and each one is mounted **at the same path** as on your host. So the paths you write in `user_configs.yaml` work identically with uv, with Docker and on your host.
+
+- **Automatic:** at each launch, the directories referenced by `configs/user_configs.yaml` (`data_root`, `mot_data_root`, `action_recognition_data_root`, `deploying_directory`, `saving_directory`, …) are mounted for you. Missing output directories are created on your host.
+- **On demand:** mount any other directory (e.g. the videos you want to track) with `--mount`. Append `:ro` to make it read-only:
+
+  ```bash
+  bash ./docker/launching_container.sh --mount /mnt/c/Users/<YourUser>/Videos:ro --mount /data/experiments
+  ```
+
+- **Permanently:** list the directories in a `docker/mounts.txt` file (one per line, `#` for comments). They are mounted at every launch:
+
+  ```text
+  # docker/mounts.txt
+  /mnt/c/Users/<YourUser>/Videos:ro
+  /data/experiments
+  ```
+
+The launch script prints every mounted directory before starting. Use `--dry-run` to check them without launching the container, and `--no-auto-mount` to disable the automatic mounts. See the [Docker guide](https://github.com/VincentCoulombe/precision_track/tree/main/docker#mounting-host-directories) for the details.
 
 ### 6) Define your `user_configs.yaml` (configuration file)
 
@@ -514,6 +596,7 @@ You’ve now configured all the essential inputs:
 
 …and set up a compatible execution environment:
 
+- **Local uv environment**
 - **Local Docker Container**
 - **Google COLAB Notebooks**
 
@@ -566,6 +649,7 @@ Many of our implementations take root from publicly available work. We thank aut
 - [MMDeploy](https://github.com/open-mmlab/mmdeploy)
 - [SAM2](https://github.com/facebookresearch/sam2)
 - [ByteTrack](https://github.com/FoundationVision/ByteTrack)
+- [OC-SORT](https://github.com/noahcao/OC_SORT)
 - [NanoGPT](https://github.com/karpathy/nanoGPT)
 - [Supervision](https://github.com/roboflow/supervision)
 

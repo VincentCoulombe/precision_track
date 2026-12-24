@@ -5,7 +5,7 @@ so it ships vendored copies of ``CsvKeypoints`` and ``CsvBoundingBoxes``. This t
 feeds one identical data sample to both implementations and asserts the resulting
 dataframes are indistinguishable.
 
-The twin of ``tests/test_dlc_format_parity.py``: each benchmark directory keeps its own
+The twin of ``tests/test_dlc_format_parity.py``: ``dlc/`` and ``sleap/`` each keep their own
 copy of the writers, so each needs its own guard.
 """
 

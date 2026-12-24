@@ -1,0 +1,56 @@
+{
+  "title": "PrecisionTrack: real-time multi-animal pose tracking, action recognition and social interaction analysis",
+  "upload_type": "software",
+  "description": "Open-source framework for real-time multi-animal tracking, behavioural analysis (MART) and directed social-interaction inference (G-MART). Software accompanying the article 'PrecisionTrack: A Platform for Automated Long-Term Social Behavior Analysis in Naturalized Environments' (bioRxiv, doi:10.1101/2024.12.26.630112).",
+  "license": "GPL-3.0-only",
+  "creators": [
+    {
+      "name": "Coulombe, Vincent",
+      "affiliation": "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada; SMART Biomedical Microsystems Laboratory, Quebec City, Canada; Department of Electronics, Faculty of Science and Engineering, Université Laval, Québec, QC, Canada",
+      "orcid": "0009-0004-1093-8163"
+    },
+    {
+      "name": "Monfared, Mohamad Sadegh",
+      "affiliation": "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada; SMART Biomedical Microsystems Laboratory, Quebec City, Canada; Department of Electronics, Faculty of Science and Engineering, Université Laval, Québec, QC, Canada"
+    },
+    {
+      "name": "Aghel, Khadijeh",
+      "affiliation": "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada"
+    },
+    {
+      "name": "Leboulleux, Quentin",
+      "affiliation": "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada"
+    },
+    {
+      "name": "Peralta, Modesto R., III",
+      "affiliation": "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada"
+    },
+    {
+      "name": "Blanchet, F. G.",
+      "affiliation": "Department of Biology, Université de Sherbrooke, Québec, Canada; Department of Mathematics, Université de Sherbrooke, Québec, Canada; Department of Community Health Sciences, Université de Sherbrooke, Québec, Canada"
+    },
+    {
+      "name": "Gosselin, Benoit",
+      "affiliation": "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada; SMART Biomedical Microsystems Laboratory, Quebec City, Canada; Department of Electronics, Faculty of Science and Engineering, Université Laval, Québec, QC, Canada"
+    },
+    {
+      "name": "Labonté, Benoit",
+      "affiliation": "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada; Department of Psychiatry and Neuroscience, Faculty of Medicine, Université Laval, Québec, QC, Canada"
+    }
+  ],
+  "keywords": [
+    "multi-animal tracking",
+    "pose estimation",
+    "action recognition",
+    "social behavior",
+    "graph neural network",
+    "mice"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "10.1101/2024.12.26.630112",
+      "relation": "isSupplementTo",
+      "scheme": "doi"
+    }
+  ]
+}

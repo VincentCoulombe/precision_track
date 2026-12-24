@@ -180,6 +180,17 @@ def test_group_action_recognition_parameters_are_gated_on_the_boolean(cfg):
     assert "group_action_recognition.gmart_checkpoint_name" in errors_for(cfg, tool="track")
 
 
+def test_training_action_recognition_does_not_require_its_own_outputs(cfg):
+    cfg["action_recognition"]["mart_checkpoint_name"] = "not-trained-yet.pth"
+    cfg["group_action_recognition"]["gmart_checkpoint_name"] = "not-trained-yet.pth"
+    cfg["booleans"]["with_action_recognition"] = True
+    cfg["booleans"]["with_group_action_recognition"] = True
+    errors = errors_for(cfg, tool="train_action_recognition")
+    assert "action_recognition.mart_checkpoint_name" not in errors
+    assert "group_action_recognition.gmart_checkpoint_name" not in errors
+    assert "action_recognition.mart_checkpoint_name" in errors_for(cfg, tool="test_action_recognition")
+
+
 def test_validation_config_is_gated_on_with_validation(cfg):
     cfg["validation"]["validation_configuration_file"] = "../does-not-exist.yaml"
     assert "validation.validation_configuration_file" not in errors_for(cfg, tool="track")

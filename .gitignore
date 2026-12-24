@@ -24,6 +24,8 @@ share/python-wheels/
 *.egg-info/
 .installed.cfg
 *.egg
+*.whl
+*.tar.gz
 MANIFEST
 
 # PyInstaller
@@ -186,6 +188,7 @@ precision_track/.mim
 *.npz
 *.pickle
 *.json
+!/.zenodo.json
 *.pkl
 *.csv
 !/tests/work_dir/*
@@ -194,3 +197,6 @@ precision_track/.mim
 
 # Timestamped config backups (created by web_ui and config tooling)
 *.bak
+
+# Host directories mounted by docker/launching_container.sh (machine-specific)
+docker/mounts.txt

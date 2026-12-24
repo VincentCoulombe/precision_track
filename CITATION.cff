@@ -1,0 +1,57 @@
+cff-version: 1.2.0
+message: "If you use PrecisionTrack, please cite the article below."
+title: "PrecisionTrack"
+type: software
+license: GPL-3.0-only
+repository-code: "https://github.com/VincentCoulombe/precision_track"
+authors:
+  - family-names: Coulombe
+    given-names: Vincent
+    orcid: "https://orcid.org/0009-0004-1093-8163"
+    affiliation: "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada; SMART Biomedical Microsystems Laboratory, Quebec City, Canada; Department of Electronics, Faculty of Science and Engineering, Université Laval, Québec, QC, Canada"
+  - family-names: Monfared
+    given-names: Mohamad Sadegh
+    affiliation: "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada; SMART Biomedical Microsystems Laboratory, Quebec City, Canada; Department of Electronics, Faculty of Science and Engineering, Université Laval, Québec, QC, Canada"
+  - family-names: Aghel
+    given-names: Khadijeh
+    affiliation: "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada"
+  - family-names: Leboulleux
+    given-names: Quentin
+    affiliation: "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada"
+  - family-names: Peralta
+    given-names: Modesto R.
+    name-suffix: III
+    affiliation: "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada"
+  - family-names: Blanchet
+    given-names: F. G.
+    affiliation: "Department of Biology, Université de Sherbrooke, Québec, Canada; Department of Mathematics, Université de Sherbrooke, Québec, Canada; Department of Community Health Sciences, Université de Sherbrooke, Québec, Canada"
+  - family-names: Gosselin
+    given-names: Benoit
+    affiliation: "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada; SMART Biomedical Microsystems Laboratory, Quebec City, Canada; Department of Electronics, Faculty of Science and Engineering, Université Laval, Québec, QC, Canada"
+  - family-names: Labonté
+    given-names: Benoit
+    affiliation: "CERVO Brain Research Centre, Université Laval, Québec, QC, Canada; Department of Psychiatry and Neuroscience, Faculty of Medicine, Université Laval, Québec, QC, Canada"
+preferred-citation:
+  type: article
+  title: "PrecisionTrack: A Platform for Automated Long-Term Social Behavior Analysis in Naturalized Environments"
+  doi: "10.1101/2024.12.26.630112"
+  journal: "bioRxiv"
+  year: 2024
+  authors:
+    - family-names: Coulombe
+      given-names: Vincent
+    - family-names: Monfared
+      given-names: Mohamad Sadegh
+    - family-names: Aghel
+      given-names: Khadijeh
+    - family-names: Leboulleux
+      given-names: Quentin
+    - family-names: Peralta
+      given-names: Modesto R.
+      name-suffix: III
+    - family-names: Blanchet
+      given-names: F. G.
+    - family-names: Gosselin
+      given-names: Benoit
+    - family-names: Labonté
+      given-names: Benoit

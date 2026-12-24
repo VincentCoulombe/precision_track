@@ -1,17 +1,3 @@
-"""Standalone re-implementation of the PrecisionTrack CSV writers.
-
-DeepLabCut lives in its own Python 3.10 environment (see ``dlc/README.md``), which
-cannot import ``precision_track`` (Python 3.11, torch 2.7.1, numpy 1.26, mmengine).
-This module therefore mirrors ``precision_track/outputs/csv.py`` using nothing but
-numpy and pandas, so that ``dlc/track.py`` emits files that are byte-compatible with
-``CsvBoundingBoxes`` and ``CsvKeypoints``.
-
-The ``__call__(data_sample)`` interface is kept identical to the real writers on
-purpose: ``tests/test_dlc_format_parity.py`` feeds the very same ``dict`` to both
-implementations and asserts the resulting dataframes match. Any drift in the real
-writers breaks that test.
-"""
-
 import abc
 import os
 from collections import OrderedDict
@@ -30,10 +16,6 @@ def to_numpy(x):
 
 
 def keypoints_cxcywh(keypoints: np.ndarray) -> np.ndarray:
-    """Tightest bounding box enclosing the non-NaN keypoints of an instance.
-
-    Mirrors ``precision_track.utils.formatting.keypoints_cxcywh``.
-    """
     mask = ~np.isnan(keypoints).any(1)
     if not mask.any():
         return np.array([0.0, 0.0, 0.0, 0.0], dtype=np.float32)
@@ -80,11 +62,6 @@ _TRANSFORMATIONS = {
 
 
 def reformat(instance: np.ndarray, old: str, new: str) -> np.ndarray:
-    """Reformat a single bounding box from the ``old`` to the ``new`` format.
-
-    Only the 1D subset of ``precision_track.utils.formatting.reformat`` that ``dlc/``
-    actually needs is supported.
-    """
     if old == new:
         return instance
     key = f"{old}_{new}"
@@ -194,8 +171,6 @@ class BaseCsvOutput(metaclass=abc.ABCMeta):
 
 
 class CsvBoundingBoxes(BaseCsvOutput):
-    """Writes ``frame_id,class_id,instance_id,cx,cy,w,h,score`` (default format)."""
-
     SUPPORTED_FORMATS = ["cxcywh", "xyxy", "xywh"]
 
     def __init__(
@@ -266,8 +241,6 @@ class CsvBoundingBoxes(BaseCsvOutput):
 
 
 class CsvKeypoints(BaseCsvOutput):
-    """Writes ``frame_id,class_id,instance_id,x0,y0,score0,x1,y1,score1,...``."""
-
     def __init__(
         self,
         path: str,

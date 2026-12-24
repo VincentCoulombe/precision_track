@@ -38,6 +38,7 @@ from precision_track.utils import (
     reformat,
     update_dynamics_2d,
 )
+from precision_track.utils.datasets import IGNORED_ACTION_LABEL
 
 from .transforms.formatting import image_to_tensor
 
@@ -721,6 +722,7 @@ class OfflineRandomSequenceDataset(BaseDataset, metaclass=ABCMeta):
         prefix_map = []
         self.missed_gt = defaultdict(list)
         self.action_to_label_map = {ac: i for i, ac in enumerate(self.metainfo.get("actions", []))}
+        ignored_actions = set(self.metainfo.get("ignored_actions", []))
         sequences_name = [os.path.basename(os.path.normpath(i)) for i in self.data_prefix["sequences"]]
         for i, sequence_name in enumerate(sequences_name):
             j = find_path_in_dir(sequence_name, self.data_prefix["bboxes_gt_paths"])
@@ -797,10 +799,13 @@ class OfflineRandomSequenceDataset(BaseDataset, metaclass=ABCMeta):
                         if frame_actions.shape[1] > 1:
                             actions_performed_with = frame_actions[:, 1].reshape(-1).astype(int)
                         action_labels = np.zeros_like(actions, dtype=int)
-                        for i, action in enumerate(actions):
+                        for action_idx, action in enumerate(actions):
+                            if action in ignored_actions:
+                                action_labels[action_idx] = IGNORED_ACTION_LABEL
+                                continue
                             action_label = self.action_to_label_map.get(action)
                             assert action_label is not None, f"The action: {action}, from the dataset, is not in the metadata's actions list."
-                            action_labels[i] = self.action_to_label_map[action]
+                            action_labels[action_idx] = self.action_to_label_map[action]
 
                         assert category_ids.shape[0] == action_labels.shape[0] == actions.shape[0]
                         frame_data.update(
@@ -876,7 +881,8 @@ class OfflineRandomSequenceDataset(BaseDataset, metaclass=ABCMeta):
                             input_size = data_sample.metainfo["input_size"]
                             ori_shape = data_sample.metainfo["ori_shape"]
 
-                            if (input_scale != np.array(ori_shape)).any():
+                            # The detector already maps its outputs back to the pipeline's image, whose shape is (height, width).
+                            if (input_scale != np.array(ori_shape[:2])[::-1]).any():
                                 scale = torch.tensor(input_scale, dtype=torch.float32, device=bboxes.device)
                                 rescale = scale / torch.tensor(input_size, dtype=torch.float32, device=bboxes.device)
                                 translation = torch.tensor(input_center, dtype=torch.float32, device=bboxes.device) - 0.5 * scale
@@ -1020,8 +1026,9 @@ class ActionRecognitionDataset(OfflineRandomSequenceDataset):
 
                 dynamics[block_idx] = data_sample.pred_track_instances.dynamics[id_idx]
 
-                actions[block_idx] = data_sample.gt_instance_labels.action_labels[id_idx]
-                positives[block_idx] = data_sample.gt_instance_labels.action_labels[id_idx] != self.negative_label
+                label = data_sample.gt_instance_labels.action_labels[id_idx]
+                actions[block_idx] = label if label >= 0 else self._ignore_idx
+                positives[block_idx] = label != self.negative_label
             else:
                 actions[block_idx] = self._ignore_idx
 
@@ -1073,7 +1080,7 @@ class ActionRecognitionDataset(OfflineRandomSequenceDataset):
                         seq_dynamics[id_][-1] = frame_id
                     frame_dynamics[j] = torch.from_numpy(seq_dynamics[id_][:6]).to(torch.float32)
 
-                    if frame_id >= self.block_size:  # Removing first self.block_size frames from each sequences.
+                    if frame_id >= self.block_size and action >= 0:  # Skip the first self.block_size frames and unannotated subjects.
                         self.action_to_sequence_map[action].append((s, seq_name, frame_id, id_))
                 data_sample.pred_track_instances.dynamics = frame_dynamics[:, 2:4]
         return data_list
@@ -1097,7 +1104,14 @@ class GroupActionRecognitionDataset(ActionRecognitionDataset):
         sampled_action = rng.choice(a=self.group_labels, p=self.p_group)
         entries = self.group_action_to_sequence_map[sampled_action]
         s, seq_name, frame_id = entries[rng.integers(0, len(entries))]
+        return self.build_sample(s, seq_name, frame_id)
 
+    def build_sample(self, s: int, seq_name: str, frame_id: int) -> dict:
+        """The causal ``block_size`` window of sequence ``s`` ending at ``frame_id`` (the anchor frame).
+
+        Timesteps before the start of the sequence stay zero-padded, like timesteps where a subject is
+        not detected, so every frame of a sequence can be analyzed (e.g. full-sequence evaluation).
+        """
         anchor_frame = self.data_list[s][frame_id]
         valid_ids = anchor_frame.pred_track_instances.instances_id
         N = len(valid_ids)
@@ -1123,6 +1137,8 @@ class GroupActionRecognitionDataset(ActionRecognitionDataset):
         node_labels = torch.full((N, self.block_size), -1, dtype=torch.long, device="cpu")
 
         for i, block_idx in enumerate(reversed(range(self.block_size))):
+            if frame_id - i < 0:
+                break
             data_sample = self.data_list[s][frame_id - i]
             for valid_idx, valid_id in enumerate(valid_ids):
                 if valid_id.item() == -1:
@@ -1148,8 +1164,10 @@ class GroupActionRecognitionDataset(ActionRecognitionDataset):
             if anchor_id not in id_to_idx:
                 continue
             partner_id = partner_id.item()
-            if partner_id != -1 and partner_id in id_to_idx:
-                group_matrix[id_to_idx[anchor_id], id_to_idx[partner_id]] = self.action2social[action.item()]  # Assume a mapping exists...
+            social = self.action2social.get(action.item())
+            # A partner attached to a non-social action is an annotation inconsistency: no relationship.
+            if partner_id != -1 and partner_id in id_to_idx and social is not None:
+                group_matrix[id_to_idx[anchor_id], id_to_idx[partner_id]] = social
 
         inputs_ds = PoseDataSample()
         inputs_ds.gt_instance_labels = InstanceData()

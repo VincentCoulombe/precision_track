@@ -200,3 +200,70 @@ def test_inference(checkpoints, config):
         assert not df0.empty
         df1 = pd.read_csv(os.path.join(ROOT, "work_dir/actions1.csv"))
         assert df0.equals(df1)
+
+
+def _relationship_metric_inputs(n_subjects: int, partner: int, edge_prob: float):
+    """One scene where subject 0 interacts with `partner` (both directions)."""
+    from types import SimpleNamespace
+
+    group_matrix = torch.full((n_subjects, n_subjects), -1, dtype=torch.long)
+    group_matrix[0, partner] = 0
+    group_matrix[partner, 0] = 0
+    ds = SimpleNamespace(
+        pred_track_instances=SimpleNamespace(valid_mask=torch.ones(n_subjects, dtype=torch.bool)),
+        gt_instance_labels=SimpleNamespace(
+            group_action_matrix=group_matrix,
+            node_labels=torch.zeros(n_subjects, 1, dtype=torch.long),
+        ),
+    )
+    edge_probs = torch.zeros(1, n_subjects, n_subjects)
+    edge_probs[0, 0, partner] = edge_prob
+    edge_probs[0, partner, 0] = edge_prob
+    class_logits = torch.zeros(1, n_subjects, 5)
+    class_logits[..., 0] = 1.0
+    preds = GMARTPredictions(class_logits, torch.zeros(1, n_subjects, 1), edge_probs, None)
+    return {"data_samples": [ds]}, preds
+
+
+@pytest.mark.parametrize("partner", [1, 5])
+def test_relationship_f1_scores_directed_pairs(partner, tmp_path):
+    """Relationship F1 is computed over directed pairs, so a partner at any index is scored."""
+    from precision_track.evaluation.metrics.classification import GroupActionRecognitionMetrics
+
+    metric = GroupActionRecognitionMetrics(
+        metainfo="configs/metadata/mice.py",
+        confusion_matrix_save_dir=str(tmp_path),
+        metric_save_dir=str(tmp_path),
+    )
+    data_batch, preds = _relationship_metric_inputs(n_subjects=6, partner=partner, edge_prob=0.9)
+    metric.process(data_batch, preds)
+    metrics = metric.compute_metrics(metric.results)
+    assert metrics["Relationship F1"] == pytest.approx(1.0)
+
+    metric.results.clear()
+    data_batch, preds = _relationship_metric_inputs(n_subjects=6, partner=partner, edge_prob=0.1)
+    metric.process(data_batch, preds)
+    metrics = metric.compute_metrics(metric.results)
+    assert metrics["Relationship Recall"] == pytest.approx(0.0)
+
+
+def test_relationship_baseline_ignores_occluded_pairs():
+    """Gated (occluded) keypoint priors are 0 and must not be picked as the closest partner."""
+    from precision_track.models.group_mart import RelationshipDetectionPoseBaselineModel
+
+    # 3 subjects, 2 keypoint pairs. Subject 0 -> 1: occluded (0, 0). Subject 0 -> 2: visible (0.8, 0.3).
+    kp = torch.zeros(1, 3, 3, 2)
+    kp[0, 0, 2] = torch.tensor([0.8, 0.3])
+    kp[0, 1, 2] = torch.tensor([0.0, 0.0])
+    dist = torch.tensor([[[0.0, 0.5, 0.4], [0.5, 0.0, 0.9], [0.4, 0.9, 0.0]]])
+
+    pair = RelationshipDetectionPoseBaselineModel.pair_distances(kp, dist)
+    assert pair[0, 0].argmin().item() == 2
+    assert pair[0, 0, 2].item() == pytest.approx(0.3)
+    # Subject 1 has no visible keypoint pair with anyone: falls back to the ungated distance prior.
+    assert pair[0, 1].argmin().item() == 0
+    assert torch.isinf(pair[0].diagonal()).all()
+
+    # Without a distance prior, fully occluded pairs stay missing (inf) instead of looking closest.
+    pair = RelationshipDetectionPoseBaselineModel.pair_distances(kp)
+    assert torch.isinf(pair[0, 0, 1])

@@ -25,6 +25,10 @@ from tqdm import tqdm
 
 from .io import SUPPORTED_IMG_BACKEND, SUPPORTED_VIDEO_BACKEND, load_user_configs
 
+# Label of an action listed in the metadata's ``ignored_actions``: distinct from -1, which already
+# means "no label" (subject missing on that frame, or batch padding) in the action recognition data.
+IGNORED_ACTION_LABEL = -2
+
 
 def parse_pose_metainfo(metainfo: dict):
     if "from_file" in metainfo:
@@ -150,6 +154,11 @@ def parse_pose_metainfo(metainfo: dict):
     parsed["distance_keypoint_pairs"] = metainfo.get("distance_keypoint_pairs", [])
     parsed["social_actions"] = metainfo.get("social_actions", [])
     parsed["null_action"] = metainfo.get("null_action", "")
+    # Actions present in the ground truth but not annotated (e.g. the intruder of CalMS21): read, then
+    # excluded from every loss, sampler and metric instead of being learned as a class.
+    parsed["ignored_actions"] = list(metainfo.get("ignored_actions", []))
+    overlap = set(parsed["ignored_actions"]) & set(parsed["actions"])
+    assert not overlap, f"Your metadata file: {os.path.abspath(cfg_file)} lists {sorted(overlap)} both as actions and as ignored_actions."
 
     return parsed
 
