@@ -59,7 +59,7 @@
   - Keeps it running while your terminal stays open.
   - Safe to close/relaunch. Your outputs are save directly on the host.
 
-- **Make the build script executable (once):**
+- **Make the launch script executable (once):**
 
 ```bash
 chmod +x ./docker/launching_container.sh
@@ -76,6 +76,11 @@ chmod +x ./docker/launching_container.sh
   - Update code (optional):
     - `--update` → pulls the latest PrecisionTrack code before starting.
 
+  - Host directories (optional, see [Mounting host directories](#mounting-host-directories)):
+    - `--mount DIR` (or `-m DIR`) → makes a host directory available inside the container, at the same path. Repeatable. Use `DIR:ro` for read-only access.
+    - `--no-auto-mount` → do not mount the directories referenced by `configs/user_configs.yaml`.
+    - `--dry-run` → print the mounted directories and the `docker run` command, without launching.
+
   - Auto-build if missing:
     - If the requested image doesn’t exist, the script will build it first.
 
@@ -85,6 +90,8 @@ chmod +x ./docker/launching_container.sh
   bash ./docker/launching_container.sh # Auto-detect default
   bash ./docker/launching_container.sh --cuda
   bash ./docker/launching_container.sh --cpu --update
+  bash ./docker/launching_container.sh --mount /data/videos:ro --mount /data/experiments
+  bash ./docker/launching_container.sh --dry-run
   ```
 
   - **Notes:**
@@ -93,23 +100,41 @@ chmod +x ./docker/launching_container.sh
 
 ---
 
-### File layout & persistence (recommended)
+### Mounting host directories
 
-- **Everything under `precision_track/`:**
+The container only sees the host directories (directories from your computer) that are mounted into it. The launch script mounts:
 
-```
-precision_track/
-├─ configs/
-│  ├─ settings/
-│  └─ metadata/
-├─ datasets/
-├─ work_dir/         # logs, checkpoints, results
-└─ docker/
-   ├─ building_image.sh
-   └─ launching_container.sh
-```
+1. **The `precision_track/` repository** (always).
+2. **The directories referenced by `configs/user_configs.yaml`** (unless `--no-auto-mount`): `general.metainfo`, `training.data_root`, `training.training_checkpoint`, `training.deploying_directory`, `tracking.saving_directory`, `tracking.mot_data_root`, `action_recognition.action_recognition_data_root` and `validation.validation_configuration_file` (for files, their parent directory). Relative paths are resolved from `tools/`, exactly as the tools do.
+3. **The directories listed in `docker/mounts.txt`**, at every launch. This file is ignored by Git, so it is yours to edit:
 
-- **Why:** The container is restricted to this directory. Keeping datasets, configs, and outputs here guarantees read/write access and clean portability.
+   ```text
+   # One directory per line. Append :ro for read-only access.
+   /mnt/c/Users/<YourUser>/Videos:ro
+   /data/experiments
+   ```
+
+4. **The directories passed with `--mount DIR[:ro]`**, for this launch only.
+
+**Same path inside and outside.** Every directory (the repository included) is mounted at the **same absolute path** inside the container as on your host. A path that works on your host (in `user_configs.yaml`, on a tool's command line, or in a uv environment) therefore works unchanged in the container, including relative paths such as `../../datasets/...` that point outside the repository.
+
+**Rules:**
+
+- A directory passed with `--mount` or listed in `mounts.txt` must exist, otherwise the launch stops with an error (most likely a typo).
+- A directory referenced by `user_configs.yaml` that does not exist is skipped with a warning; missing output directories (`deploying_directory`, `saving_directory`) are created on your host instead.
+- Directories inside the repository, and sub-directories of a directory already mounted read-write, are not mounted twice.
+- Directories that would hide the container's own system directories (`/usr`, `/etc`, `/opt`, `/var`, `/workspace`, …) are refused: move such data under e.g. `/home`, `/mnt` or `/data`.
+- `~` is expanded, and on WSL Windows-style paths (`C:\Users\...`) are converted to their `/mnt/c/...` form.
+- The launch script prints every mounted directory (and where the request came from) before starting. `--dry-run` shows the same summary without launching.
+
+**WSL tip:** directories under `/mnt/c/...` (your Windows drives) work, but reading them from WSL is much slower than reading from the Linux file system (e.g. `~/datasets`). For large datasets, prefer the latter.
+
+---
+
+### File layout & persistence
+
+- Your datasets, videos and output directories can live **anywhere on your host**: see [Mounting host directories](#mounting-host-directories).
+- Everything the tools write (logs, checkpoints, tracking results) lands directly on your host, in the directories set in `user_configs.yaml` (by default `precision_track/work_dir/`), owned by your user. Nothing is lost when the container stops.
 
 ---
 
@@ -117,14 +142,15 @@ precision_track/
 
 All defaults can be overridden at call-site without editing the scripts:
 
-| Variable          | Default           | Purpose                                              |
-| ----------------- | ----------------- | ---------------------------------------------------- |
-| `IMAGE_NAME`      | `precisiontrack`  | Docker image name                                    |
-| `CUDA_DOCKERFILE` | `dockerfile.cuda` | Path to the CUDA Dockerfile                          |
-| `CPU_DOCKERFILE`  | `dockerfile.cpu`  | Path to the CPU Dockerfile                           |
-| `BUILD_ARGS`      | _(empty)_         | Extra arguments forwarded to `docker build`          |
-| `PYTEST_ARGS`     | _(empty)_         | Arguments forwarded to `pytest` inside the container |
-| `DOCKER`          | `docker`          | Docker CLI binary (e.g. `"sudo docker"`)             |
+| Variable          | Default             | Purpose                                              |
+| ----------------- | ------------------- | ---------------------------------------------------- |
+| `IMAGE_NAME`      | `precisiontrack`    | Docker image name                                    |
+| `CUDA_DOCKERFILE` | `dockerfile.cuda`   | Path to the CUDA Dockerfile                          |
+| `CPU_DOCKERFILE`  | `dockerfile.cpu`    | Path to the CPU Dockerfile                           |
+| `BUILD_ARGS`      | _(empty)_           | Extra arguments forwarded to `docker build`          |
+| `PYTEST_ARGS`     | _(empty)_           | Arguments forwarded to `pytest` inside the container |
+| `MOUNTS_FILE`     | `docker/mounts.txt` | File listing host directories to mount               |
+| `DOCKER`          | `docker`            | Docker CLI binary (e.g. `"sudo docker"`)             |
 
 Example — build under a custom image name without sudo:
 
@@ -140,7 +166,7 @@ IMAGE_NAME=myproject DOCKER="sudo docker" bash ./docker/building_image.sh --cuda
   - Edit files in `configs/settings/` and `configs/metadata/` with your usual editor.
   - Inside the running container, launch the [tools](https://github.com/VincentCoulombe/precision_track/tree/main/tools)
     - Find outputs fast:
-      - Everything lands in `work_dir/` on your host (logs, checkpoints, tracking results).
+      - Everything lands in the output directories set in `user_configs.yaml` (by default `work_dir/`) on your host (logs, checkpoints, tracking results).
 
 ---
 
@@ -152,6 +178,11 @@ IMAGE_NAME=myproject DOCKER="sudo docker" bash ./docker/building_image.sh --cuda
 
 - **Permission issues on scripts:**
   - `chmod +x ./docker/*.sh`
+
+- **File or directory not found inside the container:**
+  - Check the `Mounting ...` lines printed at launch (or run with `--dry-run`).
+  - Paths passed to the tools on the command line (e.g. a video to track, or the videos of a `batch_track_directory.py --videos-list` file) are not read from `user_configs.yaml`: mount their directory with `--mount` or add it to `docker/mounts.txt`.
+  - After editing `user_configs.yaml`, relaunch the container so that new directories get mounted.
 
 - **Image missing:**
   - The launch script auto-builds if needed; otherwise run the build script explicitly.

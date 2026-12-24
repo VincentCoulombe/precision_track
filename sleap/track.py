@@ -1,49 +1,23 @@
-"""Track a video with a trained SLEAP model and write PrecisionTrack CSVs.
-
-This is the format bridge: it runs ``sleap_nn`` inference plus tracking, times it, then
-converts the predicted ``.slp`` into the two files PrecisionTrack itself produces:
-
-* ``tracked_kpts.csv``   -> ``frame_id,class_id,instance_id,x0,y0,score0,x1,y1,score1,...``
-* ``tracked_bboxes.csv`` -> ``frame_id,class_id,instance_id,cx,cy,w,h,score``
-
-SLEAP predicts keypoints, not boxes, so each box is the tightest one enclosing that
-instance's detected keypoints (the same derivation ``keypoints_cxcywh`` uses inside
-PrecisionTrack) and its score is the mean keypoint confidence. ``dlc/track.py`` derives
-its boxes identically, which is what makes the two baselines comparable.
-
-Because the file names match those in ``configs/tasks/tracking.py``, pointing
-``saving_directory`` at ``--out-dir`` lets PrecisionTrack's own visualizer render these
-results:
-
-    cd tools && python visualize.py <video> <annotated.mp4>
-
-Example:
-    python track.py <video>.mp4 --model models/bottomup \\
-        --out-dir ../work_dir/sleap_bottomup --max-instances 5 --img-size 640 640
-"""
-
 import argparse
 import os
 import os.path as osp
 from time import perf_counter
 from typing import List, Optional, Sequence, Tuple
 
+import hf_backbones
 import numpy as np
 from pt_format import CsvBoundingBoxes, CsvKeypoints, keypoints_cxcywh
 from slp_io import read_predictions, resolve_model_paths
 from tabulate import tabulate
 from video_utils import ensure_resolution, frame_count
 
+hf_backbones.install()
+
 BBOX_FORMATS = {"cxcywh": ["cx", "cy", "w", "h"], "xywh": ["x", "y", "w", "h"]}
 
 SCORING_METHODS = ["oks", "iou", "cosine_sim", "euclidean_dist", "mask_iou"]
 CANDIDATES_METHODS = ["fixed_window", "local_queues"]
 
-# Each scoring function consumes a specific feature shape, and ``TrackerConfig`` does not
-# enforce the pairing: ``--scoring-method iou`` with the default ``features="keypoints"``
-# hands ``compute_iou`` a (n_nodes, 2) array where it expects (xmin, ymin, xmax, ymax) and
-# dies with "too many values to unpack" once tracking is already under way. ``--features``
-# is therefore derived from the scoring method unless it is set explicitly.
 SCORING_FEATURES = {
     "oks": "keypoints",
     "iou": "bboxes",
@@ -129,7 +103,6 @@ def parse_args():
 
 
 def build_tracker_config(args):
-    """Assemble a ``TrackerConfig``, or ``None`` when ``--no-tracking`` is set."""
     from sleap_nn.inference.tracking import TrackerConfig
 
     if args.no_tracking:
@@ -156,9 +129,6 @@ def build_tracker_config(args):
     if args.window_size is not None:
         kwargs["window_size"] = args.window_size
     if args.max_instances is not None:
-        # max_tracks caps how many identities may be created; the target count is what
-        # the Kalman filter and the single-break bridging need, and neither accepts
-        # max_tracks as a substitute.
         kwargs["max_tracks"] = args.max_instances
         kwargs["tracking_target_instance_count"] = args.max_instances
     elif args.use_kalman or args.post_connect_single_breaks:
@@ -170,7 +140,6 @@ def build_tracker_config(args):
 
 
 def predictor_kwargs(args) -> dict:
-    """Only the inference overrides the user actually set, so the rest stay trained values."""
     kwargs = {}
     for flag, name in (
         ("peak_threshold", "peak_threshold"),
@@ -185,7 +154,6 @@ def predictor_kwargs(args) -> dict:
 
 
 def infer(video: str, model_paths: List[str], slp_out: str, args) -> Optional[float]:
-    """Run SLEAP inference and tracking on ``video``, returning the elapsed seconds."""
     from sleap_nn.inference import predict
 
     kwargs = dict(
@@ -220,13 +188,6 @@ def report_latency(elapsed: Optional[float], n_frames: int) -> None:
 
 
 def resolve_box_keypoints(nodes: List[str], excluded: Sequence[str]) -> np.ndarray:
-    """Boolean mask over ``nodes`` selecting those that define the bounding box.
-
-    Excluded entries may be node names or integer indices. Excluding extremities the
-    ground truth does not cover -- a tail, most often -- keeps the keypoint hull
-    comparable to annotated boxes; keypoints are still written to ``tracked_kpts.csv``
-    in full.
-    """
     mask = np.ones(len(nodes), dtype=bool)
     for entry in excluded:
         if entry in nodes:
@@ -241,8 +202,23 @@ def resolve_box_keypoints(nodes: List[str], excluded: Sequence[str]) -> np.ndarr
 
 
 def to_precision_track_csvs(slp_path: str, out_dir: str, bbox_format: str, pcutoff: float, bbox_exclude: Sequence[str] = ()):
-    """Convert a predicted SLEAP ``.slp`` into the two PrecisionTrack writers."""
-    frame_ids, poses, nodes, track_names = read_predictions(slp_path)
+    try:
+        frame_ids, poses, nodes, track_names = read_predictions(slp_path)
+    except SystemExit as error:
+        if "no labeled frames" not in str(error) and "no instances" not in str(error):
+            raise
+        print(f"{error} Writing empty CSVs.")
+        empty = (
+            CsvKeypoints(path=osp.join(out_dir, "tracked_kpts.csv"), instance_data="pred_track_instances", precision=32),
+            CsvBoundingBoxes(
+                path=osp.join(out_dir, "tracked_bboxes.csv"),
+                subtype="tracked_bboxes",
+                instance_data="pred_track_instances",
+                precision=64,
+                save_bbox_format=BBOX_FORMATS[bbox_format],
+            ),
+        )
+        return empty
     box_mask = resolve_box_keypoints(nodes, bbox_exclude)
     if not box_mask.all():
         dropped = [node for node, keep in zip(nodes, box_mask) if not keep]
@@ -270,7 +246,7 @@ def to_precision_track_csvs(slp_path: str, out_dir: str, bbox_format: str, pcuto
 
             box_xy = xy[box_mask]
             if np.isnan(box_xy).all():
-                box_xy = xy  # none of the box keypoints survived; fall back to the full hull
+                box_xy = xy
                 n_fallbacks += 1
 
             ids.append(instance_id)
@@ -302,7 +278,6 @@ def to_precision_track_csvs(slp_path: str, out_dir: str, bbox_format: str, pcuto
 
 
 def rescale_outputs(outputs, tracked_res: Tuple[int, int], original_res: Tuple[int, int]) -> None:
-    """Map coordinates from the (possibly downsized) tracked video back to source pixels."""
     if tracked_res == original_res:
         return
     tracked_wh = (tracked_res[1], tracked_res[0])

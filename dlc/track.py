@@ -1,34 +1,19 @@
-"""Track a video with a trained DeepLabCut model and write PrecisionTrack CSVs.
-
-This is the format bridge: it runs ``deeplabcut.analyze_videos(..., auto_track=True)``,
-times it, then converts DLC's tracked ``.h5`` into the two files PrecisionTrack itself
-produces during tracking:
-
-* ``tracked_kpts.csv``   -> ``frame_id,class_id,instance_id,x0,y0,score0,x1,y1,score1,...``
-* ``tracked_bboxes.csv`` -> ``frame_id,class_id,instance_id,cx,cy,w,h,score``
-
-DLC has no notion of a bounding box, so each box is the tightest one enclosing that
-individual's detected keypoints (the same derivation ``keypoints_cxcywh`` uses inside
-PrecisionTrack) and its score is the mean keypoint likelihood.
-
-Because the file names match those in ``configs/tasks/tracking.py``, pointing
-``saving_directory`` at ``--out-dir`` lets PrecisionTrack's own visualizer render these
-results:
-
-    cd tools && python visualize.py <video> <annotated.mp4>
-
-Example:
-    python track.py ../assets/20mice.avi --project projects/mice-coco-2026-09-08/config.yaml \\
-        --n-tracks 20 --out-dir ../work_dir/20mice --img-size 640 640
-"""
-
 import argparse
 import os.path as osp
 from time import perf_counter
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from dlc_io import find_tracked_h5, project_dest_folder, read_project_config, read_tracked_h5, tracked_frames
+from dlc_io import (
+    find_full_pickle,
+    find_tracked_h5,
+    match_detector_box,
+    project_dest_folder,
+    read_detector_boxes,
+    read_project_config,
+    read_tracked_h5,
+    tracked_frames,
+)
 from pt_format import CsvBoundingBoxes, CsvKeypoints, keypoints_cxcywh
 from tabulate import tabulate
 from video_utils import ensure_resolution, frame_count
@@ -74,7 +59,6 @@ def parse_args():
 
 
 def analyze(video: str, config_path: str, args, n_tracks: int, dest_folder: str) -> Optional[float]:
-    """Run DLC's pose estimation + tracking on ``video``, returning the elapsed seconds."""
     import deeplabcut
 
     kwargs = dict(
@@ -107,13 +91,6 @@ def report_latency(elapsed: Optional[float], n_frames: int) -> None:
 
 
 def resolve_box_keypoints(bodyparts: List[str], excluded: Sequence[str]) -> np.ndarray:
-    """Boolean mask over ``bodyparts`` selecting those that define the bounding box.
-
-    Excluded entries may be bodypart names or integer indices. Excluding extremities the
-    ground truth does not cover -- a tail, most often -- keeps the keypoint hull
-    comparable to annotated boxes; keypoints are still written to ``tracked_kpts.csv``
-    in full.
-    """
     mask = np.ones(len(bodyparts), dtype=bool)
     for entry in excluded:
         if entry in bodyparts:
@@ -127,8 +104,14 @@ def resolve_box_keypoints(bodyparts: List[str], excluded: Sequence[str]) -> np.n
     return mask
 
 
-def to_precision_track_csvs(h5_path: str, out_dir: str, bbox_format: str, pcutoff: float, bbox_exclude: Sequence[str] = ()):
-    """Convert a tracked DLC ``.h5`` into the two PrecisionTrack writers."""
+def to_precision_track_csvs(
+    h5_path: str,
+    out_dir: str,
+    bbox_format: str,
+    pcutoff: float,
+    bbox_exclude: Sequence[str] = (),
+    native_boxes: Optional[Dict] = None,
+):
     df, individuals, bodyparts = read_tracked_h5(h5_path)
     frame_ids, poses = tracked_frames(df, individuals, bodyparts)
     box_mask = resolve_box_keypoints(bodyparts, bbox_exclude)
@@ -145,7 +128,7 @@ def to_precision_track_csvs(h5_path: str, out_dir: str, bbox_format: str, pcutof
         save_bbox_format=BBOX_FORMATS[bbox_format],
     )
 
-    n_instances, n_fallbacks = 0, 0
+    n_instances, n_fallbacks, n_native, n_native_missed = 0, 0, 0, 0
     for frame_id, frame_poses in zip(frame_ids, poses):
         ids, labels, bboxes, scores, keypoints, keypoint_scores = [], [], [], [], [], []
         for instance_id, pose in enumerate(frame_poses):
@@ -156,15 +139,27 @@ def to_precision_track_csvs(h5_path: str, out_dir: str, bbox_format: str, pcutof
             xy[invalid] = np.nan
             likelihood[invalid] = 0.0
 
-            box_xy = xy[box_mask]
-            if np.isnan(box_xy).all():
-                box_xy = xy  # none of the box keypoints survived; fall back to the full hull
-                n_fallbacks += 1
+            matched = None
+            if native_boxes is not None:
+                raw_xy = pose[:, :2].astype(np.float64).copy()
+                raw_xy[np.isnan(pose[:, 2])] = np.nan
+                matched = match_detector_box(raw_xy, native_boxes.get(int(frame_id)))
+                n_native += matched is not None
+                n_native_missed += matched is None
+
+            if matched is not None:
+                box, score = matched
+            else:
+                box_xy = xy[box_mask]
+                if np.isnan(box_xy).all():
+                    box_xy = xy
+                    n_fallbacks += 1
+                box, score = keypoints_cxcywh(box_xy), float(np.mean(likelihood[~invalid]))
 
             ids.append(instance_id)
             labels.append(0)
-            bboxes.append(keypoints_cxcywh(box_xy))
-            scores.append(float(np.mean(likelihood[~invalid])))
+            bboxes.append(box)
+            scores.append(score)
             keypoints.append(np.nan_to_num(xy, nan=0.0))
             keypoint_scores.append(likelihood)
 
@@ -186,11 +181,67 @@ def to_precision_track_csvs(h5_path: str, out_dir: str, bbox_format: str, pcutof
     print(f"Converted {n_instances} instances over {len(frame_ids)} frames ({len(individuals)} individuals x {len(bodyparts)} bodyparts).")
     if n_fallbacks:
         print(f"{n_fallbacks} instance(s) had no surviving box keypoint and fell back to the full keypoint hull.")
+    if native_boxes is not None:
+        print(f"Detector boxes: {n_native} instance(s) kept their own box, {n_native_missed} fell back to the keypoint box.")
+    to_precision_track_csvs.last_stats = dict(native=n_native, native_missed=n_native_missed, hull_fallbacks=n_fallbacks)
+    return kpts_output, bboxes_output
+
+
+def tracklets_to_precision_track_csvs(tracklet_pickle: str, out_dir: str, bbox_format: str, pcutoff: float = 0.0):
+    import pickle
+
+    with open(tracklet_pickle, "rb") as handle:
+        tracklets = pickle.load(handle)
+    by_frame: Dict[int, List] = {}
+    for track_id, frames in tracklets.items():
+        if track_id in ("header", "single") or not isinstance(frames, dict):
+            continue
+        for frame_key, pose in frames.items():
+            by_frame.setdefault(int(str(frame_key).replace("frame", "")), []).append((int(track_id), np.asarray(pose, dtype=np.float64)))
+
+    kpts_output = CsvKeypoints(path=osp.join(out_dir, "tracked_kpts.csv"), instance_data="pred_track_instances", precision=32)
+    bboxes_output = CsvBoundingBoxes(
+        path=osp.join(out_dir, "tracked_bboxes.csv"),
+        subtype="tracked_bboxes",
+        instance_data="pred_track_instances",
+        precision=64,
+        save_bbox_format=BBOX_FORMATS[bbox_format],
+    )
+    n_instances = 0
+    for frame_id in sorted(by_frame):
+        ids, bboxes, scores, keypoints, keypoint_scores = [], [], [], [], []
+        for track_id, pose in sorted(by_frame[frame_id], key=lambda item: item[0]):
+            xy, likelihood = pose[:, :2].copy(), pose[:, 2].copy()
+            invalid = np.isnan(xy).any(axis=1) | np.isnan(likelihood) | (likelihood < pcutoff)
+            if invalid.all():
+                continue
+            xy[invalid] = np.nan
+            likelihood[invalid] = 0.0
+            ids.append(track_id)
+            bboxes.append(keypoints_cxcywh(xy))
+            scores.append(float(np.mean(likelihood[~invalid])))
+            keypoints.append(np.nan_to_num(xy, nan=0.0))
+            keypoint_scores.append(likelihood)
+        if not ids:
+            continue
+        n_instances += len(ids)
+        instance_data = dict(
+            labels=np.zeros(len(ids), dtype=np.int64),
+            instances_id=np.asarray(ids, dtype=np.int64),
+            bboxes=np.stack(bboxes),
+            scores=np.asarray(scores, dtype=np.float64),
+            keypoints=np.stack(keypoints),
+            keypoint_scores=np.stack(keypoint_scores),
+        )
+        data_sample = {"img_id": int(frame_id), "pred_track_instances": instance_data}
+        kpts_output(data_sample)
+        bboxes_output(data_sample)
+    n_tracklets = sum(1 for k in tracklets if k not in ("header", "single"))
+    print(f"Converted {n_instances} instances from {n_tracklets} unstitched tracklets over {len(by_frame)} frames.")
     return kpts_output, bboxes_output
 
 
 def rescale_outputs(outputs, tracked_res: Tuple[int, int], original_res: Tuple[int, int]) -> None:
-    """Map coordinates from the (possibly downsized) tracked video back to source pixels."""
     if tracked_res == original_res:
         return
     tracked_wh = (tracked_res[1], tracked_res[0])
@@ -215,7 +266,11 @@ def main(args):
 
     h5_path = find_tracked_h5(video, dest_folder)
     print(f"Reading DLC tracks from {h5_path}")
-    outputs = to_precision_track_csvs(h5_path, osp.abspath(args.out_dir), args.bbox_format, args.pcutoff, args.bbox_exclude_keypoints)
+    full_pickle = find_full_pickle(video, dest_folder)
+    native = read_detector_boxes(full_pickle) if full_pickle else {}
+    outputs = to_precision_track_csvs(
+        h5_path, osp.abspath(args.out_dir), args.bbox_format, args.pcutoff, args.bbox_exclude_keypoints, native_boxes=native or None
+    )
 
     rescale_outputs(outputs, tracked_res, original_res)
     for output in outputs:

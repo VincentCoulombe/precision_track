@@ -82,31 +82,54 @@ TOOLS = {
         ],
     },
     "batch_track_directory.py": {
-        "label": "Batch-track a directory",
-        "description": "Run the 'Track a video' tool on every video inside a directory.",
-        "warning": (
-            "Turning OFF “restart-tracker-instance” makes a single tracker span the whole "
-            "directory, and takes for granted that every video is a frame-by-frame follow-up of "
-            "the previous one (one long recording split into consecutive parts). If the videos "
-            "are not consecutive fragments of the same recording, the results can be really bad. "
-            "It also requires all videos to share the same resolution, track IDs keep counting up "
-            "across videos, and (when tracking runs pipelined) offline correction refinement runs "
-            "per video without cross-video identity state."
+        "label": "Batch-track videos",
+        "description": (
+            "Run the 'Track a video' tool on every video of a directory, or of a list. "
+            "Re-running the same batch resumes it: videos already completed are skipped."
         ),
+        "warning": (
+            "Turning OFF “restart-tracker-instance” makes a single tracker span all the videos, "
+            "and takes for granted that every video is a frame-by-frame follow-up of the previous "
+            "one (one long recording split into consecutive parts, tracked in order). A continuity "
+            "check warns when a video does not seem to continue the previous one. All videos must "
+            "share the same resolution, and track IDs keep counting up across videos."
+        ),
+        "require_one_of": ["directory", "videos-list"],
         "positionals": [
-            {"name": "directory", "type": "path", "picker": {"mode": "dir"}, "help": "Directory containing the videos to track."},
+            {
+                "name": "directory",
+                "type": "path",
+                "optional": True,
+                "picker": {"mode": "dir"},
+                "help": "Directory containing the videos to track (or use videos-list).",
+            },
         ],
         "flags": [
-            {"name": "recursive", "type": "bool", "default": False, "help": "Recurse into sub-directories."},
+            {
+                "name": "videos-list",
+                "type": "path",
+                "picker": {"mode": "file", "exts": [".txt"]},
+                "help": (
+                    "Text file listing the videos to track, one path per line, tracked in that order "
+                    "(# for comments; relative paths are resolved from the file's directory)."
+                ),
+            },
+            {"name": "recursive", "type": "bool", "default": False, "help": "Recurse into sub-directories (directory only)."},
             {
                 "name": "restart-tracker-instance",
                 "type": "bool",
                 "default": True,
                 "help": (
                     "Keep ON unless the videos are consecutive fragments of ONE continuous recording. "
-                    "When OFF, a single tracker spans the whole directory so track IDs stay consistent "
-                    "across videos (see the warning above)."
+                    "When OFF, a single tracker spans all the videos so track IDs stay consistent "
+                    "across them (see the warning above)."
                 ),
+            },
+            {
+                "name": "force",
+                "type": "bool",
+                "default": False,
+                "help": "Re-track every video, including those a previous run already completed.",
             },
         ],
     },
@@ -136,9 +159,14 @@ def build_argv(tool: str, values: dict) -> list:
     """Turn submitted values into an argv list for the tool (excluding 'python tool')."""
     spec = TOOLS[tool]
     argv = []
+    one_of = spec.get("require_one_of")
+    if one_of and sum(values.get(name) not in ("", None) for name in one_of) != 1:
+        raise ValueError(f"Provide exactly one of: {', '.join(one_of)}.")
     for pos in spec["positionals"]:
         val = values.get(pos["name"], "")
         if val == "" or val is None:
+            if pos.get("optional"):
+                continue
             raise ValueError(f"Missing required argument: {pos['name']}")
         argv.append(str(val))
     for flag in spec["flags"]:

@@ -89,7 +89,7 @@ function renderArgsPanel() {
   if (spec.warning) {
     body.appendChild(el("div", { class: "field-warning" }, [el("strong", { text: "⚠ Warning " }), document.createTextNode(spec.warning)]));
   }
-  spec.positionals.forEach((p) => body.appendChild(argRow(p, true)));
+  spec.positionals.forEach((p) => body.appendChild(argRow(p, !p.optional)));
   spec.flags.forEach((f) => body.appendChild(argRow(f, false)));
   panel.appendChild(el("div", { class: "section-head" }, [el("h2", { class: "section-title", text: `${spec.label} — options` })]));
   panel.appendChild(body);
@@ -189,8 +189,15 @@ function setStatus(status) {
 async function onRun() {
   const spec = tools[selected];
   for (const p of spec.positionals) {
-    if (!values[selected][p.name]) {
+    if (!p.optional && !values[selected][p.name]) {
       window.notify({ level: "error", title: "Missing argument", message: `${p.name} is required.` });
+      return;
+    }
+  }
+  if (spec.require_one_of) {
+    const given = spec.require_one_of.filter((name) => values[selected][name]);
+    if (given.length !== 1) {
+      window.notify({ level: "error", title: "Missing argument", message: `Provide exactly one of: ${spec.require_one_of.join(", ")}.` });
       return;
     }
   }

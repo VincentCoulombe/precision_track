@@ -1,18 +1,24 @@
 import argparse
 import multiprocessing as mp
-from logging import WARNING
+import sys
+import traceback
+from logging import INFO, WARNING
 from pathlib import Path
-from types import SimpleNamespace
+from time import perf_counter
 
+import cv2
+import yaml
 from mmengine.logging import print_log
 from track import build_video_config, decide_pipelined
-from track import main as track_main
 from train_detection import str2bool
 
 from precision_track import PipelinedTracker, Tracker
+from precision_track.apis import batch_progress as bp
 from precision_track.registry import TRACKING
-from precision_track.utils import VideoReader, assert_user_configs_valid, refine_corrections_offline
+from precision_track.utils import assert_user_configs_valid, refine_corrections_offline
 from precision_track.utils.io import SUPPORTED_VIDEO_BACKEND
+from precision_track.utils.paths import resolve_from_tools
+from precision_track.utils.video_prefetch import VideoPrefetcher, prefetch_capacity
 
 TOOL = "batch_track_directory"
 USER_CONFIGS_PATH = "../configs/user_configs.yaml"
@@ -20,9 +26,20 @@ USER_CONFIGS_PATH = "../configs/user_configs.yaml"
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Batch track every video inside a directory, running the full configured tracking pipeline per video."
+        description=(
+            "Batch track many videos, running the full configured tracking pipeline on each. Re-running the same command resumes an interrupted batch."
+        )
     )
-    parser.add_argument("directory", help="Path to the directory containing the videos to track.")
+    parser.add_argument("directory", nargs="?", default=None, help="Directory containing the videos to track (or use --videos-list).")
+    parser.add_argument(
+        "--videos-list",
+        dest="videos_list",
+        default=None,
+        help=(
+            "Text file listing the videos to track, one path per line (# for comments; relative paths are resolved "
+            "from the file's directory). The videos are tracked in the order of the file."
+        ),
+    )
     parser.add_argument("--recursive", type=str2bool, default=False, help="Recurse into sub-directories. Default to False.")
     parser.add_argument(
         "--restart-tracker-instance",
@@ -30,124 +47,328 @@ def parse_args():
         type=str2bool,
         default=True,
         help=(
-            "If True (default), a fresh tracker is built for every video (IDs restart per video). "
-            "If False, a single tracker instance tracks the whole directory so track IDs stay "
-            "consistent across the videos (useful when one long recording is split into sub-videos)."
+            "If True (default), every video is tracked independently (IDs restart per video). "
+            "If False, the tracker spans all the videos so track IDs stay consistent across them "
+            "(for one long recording split into consecutive sub-videos)."
         ),
     )
+    parser.add_argument(
+        "--force",
+        type=str2bool,
+        default=False,
+        help="Re-track every video, including those already completed by a previous run. Default to False.",
+    )
     args = parser.parse_args()
+    if (args.directory is None) == (args.videos_list is None):
+        parser.error("provide either a directory or --videos-list (exactly one of them).")
     return args
 
 
-def _maybe_refine(outputs, validator_cfg, tracker=None):
-    """Run offline correction refinement, mirroring track.main's validator fallback."""
-    validator = getattr(tracker, "validator", None) if tracker is not None else None
-    if validator is None or not hasattr(validator, "identities"):
-        validator = TRACKING.build(validator_cfg)
-    refine_corrections_offline(outputs, validator)
+# ------------------------------------------------------------------------------------------------
+# Inputs and pre-flight checks
+# ------------------------------------------------------------------------------------------------
 
 
-def track_directory_shared(videos):
-    """Track every video with a SINGLE tracker instance so IDs persist across videos. Outputs
-    are saved then reset after each video (into that video's per-video sub-directory) to keep
-    RAM flat; only the outputs are reset between videos, never the association/validator state."""
-    # The config was validated once in main(); per-video loads only re-render the paths.
-    first_config = build_video_config(str(videos[0]), tool=TOOL, validate=False)
-    pipelined = decide_pipelined(first_config)
+def collect_videos(args):
+    if args.videos_list is not None:
+        return bp.parse_videos_list(Path(args.videos_list))
+    return bp.collect_directory_videos(Path(args.directory), SUPPORTED_VIDEO_BACKEND, recursive=args.recursive)
 
-    assigner = first_config.get("assigner")
-    assigner["auto_reset"] = False  # keep the ID registry alive across videos
-    detector = first_config.get("detector")
-    validator = first_config.get("validator")
-    analyzer = first_config.get("analyzer")
-    batch_size = first_config.get("batch_size")
 
-    # A shared tracker assumes one continuous recording, so every video must share a resolution.
-    first_res = VideoReader(str(videos[0])).resolution
-    for video in videos[1:]:
-        res = VideoReader(str(video)).resolution
-        if res != first_res:
-            msg = (
-                f"{video.name} has resolution {res}, but the first video is {first_res}. "
-                "Shared-instance mode requires a constant resolution across videos."
-            )
-            if pipelined:
-                raise ValueError(msg)
-            print_log(msg + " Proceeding, but ID continuity may be unreliable.", logger="current", level=WARNING)
-
-    if pipelined:
-        tracker = PipelinedTracker(
-            detector=detector,
-            assigner=assigner,
-            validator=validator,
-            analyzer=analyzer,
-            outputs=first_config.get("outputs"),
-            expected_resolution=(first_res[1], first_res[0], 3),
-            batch_size=batch_size,
-            verbose=True,
+def probe_video(video: Path) -> dict:
+    vcap = cv2.VideoCapture(str(video))
+    try:
+        if not vcap.isOpened():
+            raise IOError("cannot be opened as a video")
+        meta = dict(
+            width=int(vcap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+            height=int(vcap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+            fps=float(vcap.get(cv2.CAP_PROP_FPS)),
+            frames=int(vcap.get(cv2.CAP_PROP_FRAME_COUNT)),
         )
-        pending_refinements = []
+    finally:
+        vcap.release()
+    if meta["frames"] <= 0 or meta["width"] <= 0 or meta["height"] <= 0:
+        raise IOError("contains no readable frame")
+    return meta
+
+
+def preflight(videos, shared: bool, pipelined: bool):
+    """Check every video before doing any work. Returns their metadata."""
+    problems, metas = [], []
+    for video in videos:
+        if not video.is_file():
+            problems.append(f"{video}: file not found")
+            metas.append(None)
+            continue
         try:
-            for i, video in enumerate(videos):
-                config_v = first_config if i == 0 else build_video_config(str(video), tool=TOOL, validate=False)
-                print_log(f"[{i + 1}/{len(videos)}] Tracking {video.name}", logger="current")
-                if i > 0:
-                    tracker._advance_to_next_video(config_v.get("outputs"))
-                tracker.stream(VideoReader(str(video)))
-                if config_v.get("with_offline_correction_refinement") and config_v.get("validator") is not None:
-                    pending_refinements.append((config_v.get("outputs"), config_v.get("validator")))
-        finally:
-            tracker.close()
-        # Outputs are only on disk once close() has flushed the last video, so refine afterwards.
-        for outputs, validator_cfg in pending_refinements:
-            _maybe_refine(outputs, validator_cfg)
-    else:
-        tracker = Tracker(
-            detector=detector,
-            assigner=assigner,
-            validator=validator,
-            analyzer=analyzer,
-            outputs=first_config.get("outputs"),
-            batch_size=batch_size,
-            verbose=True,
+            metas.append(probe_video(video))
+        except IOError as exc:
+            problems.append(f"{video}: {exc}")
+            metas.append(None)
+
+    for stem, paths in bp.find_stem_collisions(videos).items():
+        listed = ", ".join(str(p) for p in paths)
+        problems.append(f"{listed}: same file name '{stem}', they would overwrite each other's outputs. Rename them.")
+
+    if problems:
+        raise SystemExit("Cannot start the batch:\n  - " + "\n  - ".join(problems))
+
+    if shared and len(videos) > 1:
+        first = metas[0]
+        for video, meta in zip(videos[1:], metas[1:]):
+            if (meta["width"], meta["height"]) != (first["width"], first["height"]):
+                msg = (
+                    f"{video.name} is {meta['width']}x{meta['height']}, but {videos[0].name} is {first['width']}x{first['height']}. "
+                    "A tracker spanning several videos requires a constant resolution."
+                )
+                if pipelined:
+                    raise SystemExit(msg)
+                print_log(msg + " Proceeding, but ID continuity may be unreliable.", logger="current", level=WARNING)
+            if abs(meta["fps"] - first["fps"]) > 1e-3:
+                print_log(
+                    f"{video.name} runs at {meta['fps']:.3f} fps, but {videos[0].name} runs at {first['fps']:.3f} fps: "
+                    "are they really consecutive parts of the same recording?",
+                    logger="current",
+                    level=WARNING,
+                )
+    return metas
+
+
+def output_directories(videos):
+    """``<saving_directory>/<video stem>``: where each video's outputs (and marker) go."""
+    with open(USER_CONFIGS_PATH, "r") as f:
+        user_configs = yaml.safe_load(f)
+    saving_directory = resolve_from_tools(user_configs["tracking"]["saving_directory"])
+    validation_file = (user_configs.get("validation") or {}).get("validation_configuration_file")
+    cfg_hash = bp.config_hash([USER_CONFIGS_PATH, resolve_from_tools(validation_file) if validation_file else None])
+    return [Path(saving_directory) / video.stem for video in videos], cfg_hash
+
+
+# ------------------------------------------------------------------------------------------------
+# Tracking
+# ------------------------------------------------------------------------------------------------
+
+
+def build_tracker(config, pipelined: bool, shared: bool, meta: dict, initial_state=None):
+    """One tracker for the whole batch: its models are loaded once."""
+    assigner = config.get("assigner")
+    if shared:
+        assigner["auto_reset"] = False  # keep the ID registry alive across videos
+    common = dict(
+        detector=config.get("detector"),
+        assigner=assigner,
+        validator=config.get("validator"),
+        analyzer=config.get("analyzer"),
+        outputs=None,
+        batch_size=config.get("batch_size"),
+        verbose=True,
+    )
+    if pipelined:
+        return PipelinedTracker(
+            expected_resolution=(meta["height"], meta["width"], 3),
+            batch_mode=True,
+            initial_state=initial_state,
+            **common,
         )
-        for i, video in enumerate(videos):
-            config_v = first_config if i == 0 else build_video_config(str(video), tool=TOOL, validate=False)
-            print_log(f"[{i + 1}/{len(videos)}] Tracking {video.name}", logger="current")
-            if i > 0:
-                # Keep IDs/Kalman state, but rebase the frame clock since img_id restarts at 0.
-                tracker.association_step.rebase_for_new_video()
-            tracker.set_outputs(config_v.get("outputs"))
-            tracker.predict(VideoReader(str(video)), save=True, reset_after_save=True)
-            if config_v.get("with_offline_correction_refinement") and config_v.get("validator") is not None:
-                _maybe_refine(config_v.get("outputs"), config_v.get("validator"), tracker=tracker)
+    tracker = Tracker(**common)
+    tracker.capture_pristine_state()
+    if initial_state is not None:
+        tracker.load_state(initial_state)
+    return tracker
+
+
+def close_tracker(tracker) -> None:
+    if isinstance(tracker, PipelinedTracker):
+        try:
+            tracker.close()
+        except Exception:
+            print_log(f"Could not close the tracker cleanly:\n{traceback.format_exc()}", logger="current", level=WARNING)
+
+
+class RefinementValidator:
+    """The validator used by the offline correction refinement, built once for the batch."""
+
+    def __init__(self):
+        self._validator = None
+
+    def get(self, tracker, validator_cfg):
+        validator = getattr(tracker, "validator", None)
+        if validator is not None and hasattr(validator, "identities"):
+            return validator
+        if self._validator is None:
+            self._validator = TRACKING.build(validator_cfg)
+        return self._validator
+
+
+def track_batch(videos, metas, out_dirs, plan, cfg_hash, shared: bool, pipelined: bool, batch_size: int):
+    todo = plan.todo
+    mode = bp.SHARED if shared else bp.FRESH
+    progress = bp.BatchProgress(sum(metas[i]["frames"] for i in todo))
+    refinement = RefinementValidator()
+    failures, continuity, incomplete = [], [], []
+    tracker, tracked = None, 0
+    # In shared mode, the video the next one continues (the resumed prefix's last one, if any).
+    previous = plan.done[-1] if (shared and plan.resume_state is not None) else None
+    initial_state = plan.resume_state
+
+    # Read-ahead: the videos to track are decoded in order, in the background, ahead of the tracker.
+    largest_frame = (max(metas[i]["height"] for i in todo), max(metas[i]["width"] for i in todo), 3)
+    prefetcher = VideoPrefetcher([videos[i] for i in todo], [metas[i] for i in todo], prefetch_capacity(largest_frame, batch_size or 1))
+    batch_start = perf_counter()
+    try:
+        for n, i in enumerate(todo):
+            video, out_dir, meta = videos[i], out_dirs[i], metas[i]
+            print_log(f"[{n + 1}/{len(todo)}] Tracking {video.name} ({meta['frames']:,} frames) | {progress.summary()}", logger="current")
+            started = perf_counter()
+            keep = shared and previous is not None
+            label = f"{videos[previous].name} -> {video.name}" if keep else None
+            view = prefetcher.next_video()
+            try:
+                bp.remove_marker(out_dir)
+                config = build_video_config(str(video), tool=TOOL, validate=False)
+                if tracker is None:
+                    tracker = build_tracker(config, pipelined, shared, meta, initial_state=initial_state)
+                    initial_state = None
+                elif pipelined and tracker.expected_resolution != (meta["height"], meta["width"], 3):
+                    # Independent videos of another resolution: the pipeline's frame buffer is
+                    # sized for one resolution, so it is rebuilt (shared mode forbids this case).
+                    close_tracker(tracker)
+                    tracker = build_tracker(config, pipelined, shared, meta)
+
+                if pipelined:
+                    tracker.begin_video(config.get("outputs"), keep_identities=keep, label=label)
+                    tracker.stream(view)
+                    report = tracker.end_video(state_base=bp.state_base(out_dir) if shared else None).get("continuity")
+                else:
+                    tracker.start_new_video(config.get("outputs"), keep_identities=keep, label=label)
+                    tracker.predict(view, save=True, reset_after_save=True)
+                    report = tracker.continuity_report
+                    if shared:
+                        tracker.save_state(bp.state_base(out_dir))
+
+                if config.get("with_offline_correction_refinement") and config.get("validator") is not None:
+                    refine_corrections_offline(config.get("outputs"), refinement.get(tracker, config.get("validator")))
+
+                seconds = perf_counter() - started
+                bp.write_marker(
+                    out_dir,
+                    video,
+                    mode,
+                    previous=videos[previous] if keep else None,
+                    cfg_hash=cfg_hash,
+                    frames=view.position,
+                    seconds=seconds,
+                    continuity=report if keep else None,
+                )
+                if keep and report and report.get("status") == "warning":
+                    continuity.append(report)
+                if is_incomplete(view.position, meta["frames"]):
+                    # Decoding stopped early (e.g. a truncated or corrupt file): what was readable is tracked.
+                    incomplete.append((video, view.position, meta["frames"]))
+                    print_log(
+                        f"{video.name}: only {view.position:,} of the ~{meta['frames']:,} frames announced by the file could be decoded. "
+                        "The file may be truncated or corrupt: its outputs stop there.",
+                        logger="current",
+                        level=WARNING,
+                    )
+                progress.add(meta["frames"], seconds)
+                tracked += 1
+                previous = i
+                print_log(
+                    f"[{n + 1}/{len(todo)}] {video.name} done in {bp.format_duration(seconds)} "
+                    f"({view.position / max(seconds, 1e-9):.0f} fps) | {progress.summary()}",
+                    logger="current",
+                )
+            except Exception as exc:
+                print_log(f"[{n + 1}/{len(todo)}] {video.name} FAILED:\n{traceback.format_exc()}", logger="current", level=WARNING)
+                failures.append((video, exc))
+                progress.frames_todo -= meta["frames"]
+                view.close()
+                if pipelined:
+                    # The worker processes may be in an unknown state: start a new pipeline.
+                    close_tracker(tracker)
+                    tracker = None
+                if shared:
+                    print_log(
+                        "Stopping: in shared-tracker mode the videos must be tracked in sequence. "
+                        f"Fix the problem with {video.name} and run the same command again: the batch resumes from it.",
+                        logger="current",
+                        level=WARNING,
+                    )
+                    break
+    finally:
+        prefetcher.close()
+        if tracker is not None:
+            close_tracker(tracker)
+
+    return tracked, failures, continuity, incomplete, perf_counter() - batch_start, progress
+
+
+def is_incomplete(decoded: int, announced: int) -> bool:
+    """Whether far fewer frames were decoded than the container announced (its count is often off by a few)."""
+    return announced - decoded > max(5, 0.01 * announced)
+
+
+def print_summary(n_videos, plan, tracked, failures, continuity, incomplete, seconds, progress, shared):
+    lines = [
+        f"Batch summary: {tracked} tracked, {len(plan.done)} already done (skipped), {len(failures)} failed, "
+        f"{n_videos - len(plan.done) - tracked - len(failures)} not reached | {bp.format_duration(seconds)}"
+        + (f" ({progress.fps:.0f} fps)" if progress.fps else "")
+    ]
+    for video, exc in failures:
+        first_line = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+        lines.append(f"  FAILED   {video}: {first_line}")
+    for video, decoded, announced in incomplete:
+        lines.append(f"  INCOMPLETE  {video}: {decoded:,} of ~{announced:,} frames decoded (truncated or corrupt file?)")
+    for report in continuity:
+        lines.append(
+            f"  CONTINUITY WARNING  {report['label']}: {report['recovered']}/{report['carried']} carried-over tracks found again, "
+            f"{report['new_ids']} new ID(s)"
+        )
+    if failures and not shared:
+        lines.append("Run the same command again to retry the failed videos (completed ones are skipped).")
+    print_log("\n".join(lines), logger="current", level=WARNING if (failures or continuity or incomplete) else INFO)
 
 
 def main(args):
-    directory = Path(args.directory)
-    if not directory.is_dir():
-        raise NotADirectoryError(f"{directory} is not a directory.")
-
-    entries = directory.rglob("*") if args.recursive else directory.iterdir()
-    videos = sorted(f for f in entries if f.is_file() and f.suffix.lower() in SUPPORTED_VIDEO_BACKEND)
-
+    videos = collect_videos(args)
+    source = args.videos_list if args.videos_list is not None else args.directory
     if not videos:
-        print_log(f"No video files found in {directory}.", logger="current", level=WARNING)
-        return
+        print_log(f"No video files found in {source}.", logger="current", level=WARNING)
+        return 0
 
-    print_log(f"Found {len(videos)} video(s) to track in {directory}.", logger="current")
+    shared = not args.restart_tracker_instance
+    print_log(f"Found {len(videos)} video(s) to track in {source}.", logger="current")
 
     # Validate once, before any work starts, rather than once per video.
     assert_user_configs_valid(USER_CONFIGS_PATH, tool=TOOL)
 
-    if args.restart_tracker_instance:
-        for i, video in enumerate(videos, 1):
-            print_log(f"[{i}/{len(videos)}] Tracking {video.name}", logger="current")
-            track_main(SimpleNamespace(video=str(video), profile=False, tool=TOOL, validate=False))
-    else:
-        track_directory_shared(videos)
+    first_config = build_video_config(str(videos[0]), tool=TOOL, validate=False)
+    pipelined = decide_pipelined(first_config)
+    metas = preflight(videos, shared=shared, pipelined=pipelined)
+    out_dirs, cfg_hash = output_directories(videos)
+
+    plan = bp.plan_resume(videos, out_dirs, bp.SHARED if shared else bp.FRESH, cfg_hash, force=args.force)
+    for note in plan.notes:
+        print_log(note, logger="current", level=WARNING)
+    if plan.done:
+        resume_txt = f", resuming the chain after {videos[plan.done[-1]].name}" if plan.resume_state is not None else ""
+        print_log(
+            f"{len(plan.done)} video(s) already tracked by a previous run are skipped{resume_txt} (use --force=true to redo them).",
+            logger="current",
+        )
+    if not plan.todo:
+        print_log("Every video is already tracked. Nothing to do.", logger="current")
+        return 0
+
+    tracked, failures, continuity, incomplete, seconds, progress = track_batch(
+        videos, metas, out_dirs, plan, cfg_hash, shared, pipelined=pipelined, batch_size=first_config.get("batch_size")
+    )
+    print_summary(len(videos), plan, tracked, failures, continuity, incomplete, seconds, progress, shared)
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
     mp.set_start_method("spawn", force=True)
-    main(parse_args())
+    sys.exit(main(parse_args()))

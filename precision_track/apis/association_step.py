@@ -31,6 +31,8 @@ class AssociationStep(nn.Module):
         return_isolations: Optional[bool] = True,
         auto_reset: Optional[bool] = True,
         verbose: Optional[bool] = True,
+        continuity_window: Optional[int] = 5,
+        continuity_min_ratio: Optional[float] = 0.8,
         **kwargs,
     ) -> None:
         """Leverages a tracking algorithm (like ByteTrack), a motion (Like a
@@ -48,6 +50,13 @@ class AssociationStep(nn.Module):
             auto_reset (bool, optional): Whether to wipe the track buffer/ID registry whenever a
                 frame with img_id 0 is seen. Set to False to keep IDs consistent across several
                 consecutive videos fed to the same instance. Defaults to True.
+            continuity_window (int, optional): When several consecutive videos are fed to the same
+                instance, the number of frames of a new video after which the continuity check
+                runs (see ``rebase_for_new_video``). Capped by ``nb_frames_retain``. Defaults to 5.
+            continuity_min_ratio (float, optional): Minimal share of the tracks carried over from the
+                previous video that must be re-associated within ``continuity_window`` frames for the
+                videos to be considered continuous. Independently, losing any carried track while new
+                IDs appear is reported too. Defaults to 0.8.
         """
         super().__init__()
         self.verbose = verbose
@@ -104,6 +113,13 @@ class AssociationStep(nn.Module):
         if return_isolations:
             self.return_isolations = True
 
+        assert int(continuity_window) > 0
+        self.continuity_window = min(int(continuity_window), self.num_frames_retain)
+        assert 0 < float(continuity_min_ratio) <= 1
+        self.continuity_min_ratio = float(continuity_min_ratio)
+        self._continuity = None
+        self.last_continuity_report = None
+
         self.reset()
 
     @property
@@ -122,7 +138,7 @@ class AssociationStep(nn.Module):
         self.tracks = dict()
         self.registry = dict()
 
-    def rebase_for_new_video(self) -> None:
+    def rebase_for_new_video(self, label: Optional[str] = None) -> None:
         """Prepare the carried-over tracks for a new video whose img_id restarts at 0, WITHOUT
         losing track identities or Kalman state (used in shared-instance mode across videos).
 
@@ -132,10 +148,75 @@ class AssociationStep(nn.Module):
         corrupting the prediction and breaking re-association (hence new IDs). Rebasing the
         frame clock to -1 makes the next frame's delta a sane 1 while keeping the mean/covariance
         and instance ids intact. Tracks not re-detected then age out normally via
-        ``pop_invalid_tracks`` over ``num_frames_retain`` frames into the new video."""
+        ``pop_invalid_tracks`` over ``num_frames_retain`` frames into the new video.
+
+        It also arms the continuity check: the confirmed tracks seen in the previous video's last
+        frame should be re-associated within the new video's first ``continuity_window`` frames.
+        If the new video does not start where the previous one ended (missing frames, wrong order,
+        unrelated recording), some of them are lost and new IDs appear in their place: a warning
+        is logged. The outcome is kept in ``last_continuity_report`` either way.
+
+        Args:
+            label (str, optional): Names the transition in the continuity messages (e.g.
+                ``"part2.mp4 -> part3.mp4"``)."""
+        last_frame = max((track["frame_ids"][-1] for track in self.tracks.values()), default=None)
+        carried = [i for i, track in self.tracks.items() if not track.tentative and track["frame_ids"][-1] == last_frame]
+        self._continuity = dict(
+            label=label,
+            carried=carried,
+            ids_before=set(self.tracks.keys()),
+            frames_seen=0,
+        )
+        self.last_continuity_report = None
         for track in self.tracks.values():
             track["frame_ids"] = deque([-1], maxlen=self.memory_length)
             track.init_frame = -1
+
+    def _check_continuity(self) -> None:
+        """Evaluate the continuity check armed by ``rebase_for_new_video`` (once)."""
+        state = self._continuity
+        state["frames_seen"] += 1
+        if state["frames_seen"] < self.continuity_window:
+            return
+        self._continuity = None
+        carried = state["carried"]
+        recovered = [i for i in carried if i in self.tracks and self.tracks[i]["frame_ids"][-1] >= 0]
+        new_ids = [i for i in self.tracks.keys() if i not in state["ids_before"]]
+        report = dict(
+            label=state["label"],
+            window=self.continuity_window,
+            carried=len(carried),
+            recovered=len(recovered),
+            new_ids=len(new_ids),
+            ratio=round(len(recovered) / len(carried), 3) if carried else None,
+        )
+        where = f" {state['label']}" if state["label"] else ""
+        if not carried:
+            report["status"] = "skipped"
+            print_log(
+                f"Continuity check{where}: no confirmed track at the end of the previous video, nothing to compare.",
+                logger="current",
+            )
+        elif report["ratio"] < self.continuity_min_ratio or (new_ids and len(recovered) < len(carried)):
+            # Either most tracks were lost, or some were lost while new IDs appeared in their
+            # place: the signature of associations broken by the video boundary.
+            report["status"] = "warning"
+            print_log(
+                f"Continuity check{where}: {len(carried) - len(recovered)} of the {len(carried)} tracks carried over from the "
+                f"previous video were not found again within its first {self.continuity_window} frames, and {len(new_ids)} new ID(s) "
+                "appeared. The videos may not be consecutive (missing frames, wrong order, or another recording): "
+                "the identities may not be continuous across them.",
+                logger="current",
+                level=logging.WARNING,
+            )
+        else:
+            report["status"] = "ok"
+            if self.verbose:
+                print_log(
+                    f"Continuity check{where}: {len(recovered)}/{len(carried)} tracks carried over were found again.",
+                    logger="current",
+                )
+        self.last_continuity_report = report
 
     def init_frame(self, data_sample: dict, corrections: Optional[Dict[str, List[Tuple]]] = None) -> None:
         frame_id = data_sample.get("img_id", None)
@@ -364,6 +445,9 @@ class AssociationStep(nn.Module):
             )
             if profile is not None:
                 profile.setdefault("stitching", []).append(perf_counter() - stitching_start)
+
+        if self._continuity is not None:
+            self._check_continuity()
 
         if self.return_isolations:
             if nb_subjects > 0:

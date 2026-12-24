@@ -1,15 +1,3 @@
-"""Reading and writing DeepLabCut project artifacts.
-
-Two directions are covered:
-
-* **Writing** the annotation half of a multi-animal DLC project
-  (``labeled-data/<folder>/CollectedData_<scorer>.h5``/``.csv`` and the multi-animal
-  fields of ``config.yaml``). ``sleap-io`` can *read* DLC projects but has no DLC
-  writer, so this is implemented here.
-* **Reading** the tracked ``.h5`` that ``deeplabcut.analyze_videos`` produces, which
-  ``dlc/track.py`` converts into PrecisionTrack CSVs.
-"""
-
 import glob
 import os
 import os.path as osp
@@ -18,11 +6,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-TRACKED_H5_SUFFIXES = ("_el.h5", "_bx.h5", "_sk.h5")
+TRACKED_H5_SUFFIXES = ("_el.h5", "_bx.h5", "_sk.h5", "_ctd.h5")
 
 
 def individual_names(n_individuals: int) -> List[str]:
-    """DLC's own naming scheme for animals: ``individual1 ... individualN``."""
     return [f"individual{i + 1}" for i in range(n_individuals)]
 
 
@@ -33,21 +20,6 @@ def build_collected_data(
     scorer: str,
     folder_name: str,
 ) -> pd.DataFrame:
-    """Assemble a multi-animal ``CollectedData`` dataframe.
-
-    Args:
-        frames: ``(image_filename, keypoints)`` pairs, where ``keypoints`` is a
-            ``(n_instances, n_bodyparts, 2)`` array using NaN for unlabelled points.
-            Instances are assigned to ``individuals`` in the order they appear.
-        individuals: The project's animal identities.
-        bodyparts: The project's ``multianimalbodyparts``, in order.
-        scorer: The annotator name (top column level).
-        folder_name: The ``labeled-data/<folder_name>`` directory holding the images.
-
-    Returns:
-        A dataframe indexed by ``("labeled-data", folder_name, image_filename)`` with
-        ``(scorer, individual, bodypart, coord)`` columns.
-    """
     columns = pd.MultiIndex.from_product(
         [[scorer], individuals, bodyparts, ["x", "y"]],
         names=["scorer", "individuals", "bodyparts", "coords"],
@@ -69,7 +41,6 @@ def build_collected_data(
 
 
 def write_collected_data(df: pd.DataFrame, dest_dir: str, scorer: str) -> Tuple[str, str]:
-    """Write ``CollectedData_<scorer>.h5`` and ``.csv`` into ``dest_dir``."""
     os.makedirs(dest_dir, exist_ok=True)
     h5_path = osp.join(dest_dir, f"CollectedData_{scorer}.h5")
     csv_path = osp.join(dest_dir, f"CollectedData_{scorer}.csv")
@@ -84,11 +55,6 @@ def multianimal_config_updates(
     skeleton: List[List[str]],
     identity: bool = False,
 ) -> Dict:
-    """The ``config.yaml`` fields that make a DLC project multi-animal.
-
-    ``bodyparts: MULTI!`` is DLC's sentinel telling it to read ``multianimalbodyparts``
-    instead of the single-animal ``bodyparts`` list.
-    """
     return {
         "individuals": list(individuals),
         "multianimalbodyparts": list(bodyparts),
@@ -100,13 +66,6 @@ def multianimal_config_updates(
 
 
 def find_tracked_h5(video_path: str, dest_folder: str) -> str:
-    """Locate the tracked ``.h5`` DLC wrote for ``video_path``.
-
-    ``analyze_videos(..., auto_track=True)`` names its output
-    ``<video stem>DLC_<net>_<task><date>shuffle<k>_<snapshot>_<tracker>.h5``, where the
-    tracker suffix is ``el`` (ellipse, the default), ``bx`` or ``sk``. The unstitched
-    detections file (no suffix) is ignored.
-    """
     stem = osp.splitext(osp.basename(video_path))[0]
     candidates = []
     for suffix in TRACKED_H5_SUFFIXES:
@@ -121,13 +80,6 @@ def find_tracked_h5(video_path: str, dest_folder: str) -> str:
 
 
 def read_tracked_h5(h5_path: str) -> Tuple[pd.DataFrame, List[str], List[str]]:
-    """Read a tracked DLC ``.h5`` into ``(dataframe, individuals, bodyparts)``.
-
-    The returned dataframe is indexed by frame number with
-    ``(individuals, bodyparts, coords)`` columns, ``coords`` being ``x``/``y``/
-    ``likelihood``. Single-animal outputs are given a synthetic ``individual1`` level so
-    downstream code has a single shape to handle.
-    """
     df = pd.read_hdf(h5_path)
     if "scorer" in (df.columns.names or []):
         df = df.droplevel("scorer", axis=1)
@@ -144,11 +96,6 @@ def tracked_frames(
     individuals: List[str],
     bodyparts: List[str],
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Vectorise a tracked dataframe into ``(frame_ids, poses)``.
-
-    ``poses`` has shape ``(n_frames, n_individuals, n_bodyparts, 3)`` holding
-    ``x, y, likelihood``, with NaN wherever an individual is absent from a frame.
-    """
     ordered = df.reindex(
         columns=pd.MultiIndex.from_product(
             [individuals, bodyparts, ["x", "y", "likelihood"]],
@@ -160,7 +107,6 @@ def tracked_frames(
 
 
 def read_project_config(config_path: str) -> Dict:
-    """Read a DLC ``config.yaml`` without importing deeplabcut."""
     import yaml
 
     with open(config_path, "r") as f:
@@ -168,5 +114,52 @@ def read_project_config(config_path: str) -> Dict:
 
 
 def project_dest_folder(video_path: str, destfolder: Optional[str]) -> str:
-    """Where DLC writes a video's analysis results (its directory unless overridden)."""
     return destfolder if destfolder else osp.dirname(osp.abspath(video_path))
+
+
+def find_full_pickle(video_path: str, dest_folder: str) -> Optional[str]:
+    stem = osp.splitext(osp.basename(video_path))[0]
+    candidates = glob.glob(osp.join(dest_folder, f"{stem}DLC*_full.pickle"))
+    return max(candidates, key=osp.getmtime) if candidates else None
+
+
+def read_detector_boxes(full_pickle_path: str) -> Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    import pickle
+
+    with open(full_pickle_path, "rb") as handle:
+        data = pickle.load(handle)
+    boxes = {}
+    for key, frame in data.items():
+        if not (isinstance(key, str) and key.startswith("frame")) or "bboxes" not in frame:
+            continue
+        coords = np.asarray(frame["coordinates"][0], dtype=np.float64)
+        boxes[int(key[len("frame") :])] = (
+            np.transpose(coords, (1, 0, 2)),
+            np.asarray(frame["bboxes"], dtype=np.float64).reshape(-1, 4),
+            np.asarray(frame["bbox_scores"], dtype=np.float64).reshape(-1),
+        )
+    return boxes
+
+
+def match_detector_box(xy: np.ndarray, frame_boxes, tol: float = 1e-3) -> Optional[Tuple[np.ndarray, float]]:
+    if frame_boxes is None:
+        return None
+    det_xy, det_boxes, det_scores = frame_boxes
+    valid = ~np.isnan(xy).any(axis=1)
+    if not valid.any() or len(det_xy) == 0:
+        return None
+    err = np.nanmax(np.abs(det_xy[:, valid, :] - xy[None, valid, :]).reshape(len(det_xy), -1), axis=1)
+    best = int(np.argmin(err))
+    if not err[best] <= tol:
+        return None
+    x, y, w, h = det_boxes[best]
+    return np.array([x + w / 2, y + h / 2, w, h], dtype=np.float64), float(det_scores[best])
+
+
+TRACKLET_SUFFIXES = {"box": "bx", "ellipse": "el", "skeleton": "sk"}
+
+
+def find_tracklet_pickle(video_path: str, dest_folder: str, track_method: str) -> Optional[str]:
+    stem = osp.splitext(osp.basename(video_path))[0]
+    candidates = glob.glob(osp.join(dest_folder, f"{stem}DLC*_{TRACKLET_SUFFIXES[track_method]}.pickle"))
+    return max(candidates, key=osp.getmtime) if candidates else None

@@ -1,22 +1,3 @@
-"""Convert a PrecisionTrack COCO pose dataset into a multi-animal DeepLabCut project.
-
-The COCO side is parsed with ``sleap-io`` (``sio.load_coco``), which yields a ``Labels``
-object carrying the skeleton (node names and edges taken from the COCO ``categories``)
-and one instance per annotation with NaN for unlabelled keypoints. The DLC side --
-``config.yaml`` plus ``labeled-data/<name>/CollectedData_<scorer>.h5`` -- is written by
-``dlc/dlc_io.py``, because sleap-io can read DLC projects but cannot write them.
-
-Example:
-    python coco2dlc.py ~/Documents/datasets/MICE/pose-estimation_640x640 \\
-        --name mice --scorer coco
-
-PrecisionTrack COCO datasets carry no track IDs, so instances are assigned to
-``individual1..individualN`` in annotation order and ``identity`` is left ``false``:
-multi-animal DLC assembles animals from part-affinity fields, which does not require
-consistent identities across frames, but the identity head must not be trained on
-arbitrary assignments.
-"""
-
 import argparse
 import json
 import os
@@ -51,7 +32,6 @@ def parse_args():
 
 
 def _skeleton_info(skeleton) -> Tuple[List[str], List[List[str]]]:
-    """Extract ``(node_names, edges_as_name_pairs)`` from a sleap-io ``Skeleton``."""
     try:
         nodes = list(skeleton.node_names)
     except AttributeError:
@@ -65,7 +45,6 @@ def _skeleton_info(skeleton) -> Tuple[List[str], List[List[str]]]:
 
 
 def _frame_filename(labeled_frame) -> str:
-    """Image file name backing a ``LabeledFrame`` loaded from COCO."""
     filename = getattr(labeled_frame.video, "filename", None)
     if isinstance(filename, (list, tuple)):
         idx = labeled_frame.frame_idx if labeled_frame.frame_idx < len(filename) else 0
@@ -86,11 +65,6 @@ def _source_image(labeled_frame, dataset_root: str, filename: str) -> str:
 
 
 def load_splits(dataset_root: str, splits: List[str]):
-    """Load each requested COCO split, returning ``(frames, split_map, skeleton)``.
-
-    ``frames`` is the ordered ``(filename, keypoints, source_path)`` list across every
-    split; ``split_map`` maps a split name to its image file names.
-    """
     import sleap_io as sio
 
     frames, split_map, skeleton = [], {}, None
@@ -120,8 +94,6 @@ def load_splits(dataset_root: str, splits: List[str]):
             keypoints = [instance.numpy()[:, :2] for instance in labeled_frame.instances]
             keypoints = [kp for kp in keypoints if not np.isnan(kp).all()]
             if not keypoints:
-                # An image with no labelled keypoint is an all-NaN target row, which gives a
-                # PAF model nothing to learn from and can destabilise the loss.
                 empty += 1
                 continue
 
@@ -154,15 +126,9 @@ def resolve_individuals(frames, requested: str) -> int:
 
 
 def create_project(name: str, scorer: str, individuals: List[str], videos: List[str], projects_dir: str) -> str:
-    """Create the DLC project skeleton, preferring DLC's own project factory.
-
-    ``create_new_project`` deletes the project and returns ``"nothingcreated"`` when it
-    cannot open a single video, so a dataset conversion without ``--videos`` falls back
-    to writing the project from DLC's own config template.
-    """
     try:
         import deeplabcut
-    except ImportError as exc:  # pragma: no cover - environment guard
+    except ImportError as exc:
         raise SystemExit("deeplabcut is not importable. Create and activate the DLC environment first (see dlc/README.md), then re-run this script.") from exc
 
     os.makedirs(projects_dir, exist_ok=True)
@@ -183,11 +149,6 @@ def create_project(name: str, scorer: str, individuals: List[str], videos: List[
 
 
 def create_project_without_videos(name: str, scorer: str, individuals: List[str], projects_dir: str) -> str:
-    """Mirror of ``deeplabcut.create_new_project`` for projects that register no video.
-
-    DLC's ``create_config_template`` is reused so the generated ``config.yaml`` stays in
-    sync with the installed DeepLabCut version.
-    """
     from datetime import datetime
 
     from deeplabcut.core.engine import Engine

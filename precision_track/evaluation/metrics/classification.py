@@ -325,6 +325,8 @@ class GroupActionRecognitionMetrics(MultiClassActionRecognitionMetrics):
         for b, ds in enumerate(data_batch["data_samples"]):
             valid_mask = ds.pred_track_instances.valid_mask.bool()
             valid_mask = valid_mask.cpu()
+            if not valid_mask.any():  # Nobody was detected on this frame: nothing to score.
+                continue
             group_matrix = ds.gt_instance_labels.group_action_matrix.cpu()[valid_mask][:, valid_mask]
             node_labels = ds.gt_instance_labels.node_labels[:, -1].cpu()[valid_mask]
 
@@ -336,11 +338,15 @@ class GroupActionRecognitionMetrics(MultiClassActionRecognitionMetrics):
             node_labels = node_labels[gt_valid]
             node_probs = node_probs[gt_valid]
             node_pred_b = node_pred_b[gt_valid]
-            group_matrix = group_matrix[gt_valid][:, gt_valid]
-            edge_probs_valid = edge_probs_valid[gt_valid][:, gt_valid]
+            # Only annotated anchors (rows) are scored, but their partners (columns) may be unannotated subjects
+            # (metainfo "ignored_actions"), so the columns keep every valid subject.
+            anchor_rows = torch.where(gt_valid)[0]
+            group_matrix = group_matrix[gt_valid]
+            edge_probs_valid = edge_probs_valid[gt_valid]
 
             # Relationships are scored as binary labels over every valid directed pair (i, j), i != j.
-            off_diag = ~torch.eye(group_matrix.shape[0], dtype=torch.bool)
+            off_diag = torch.ones_like(group_matrix, dtype=torch.bool)
+            off_diag[torch.arange(anchor_rows.numel()), anchor_rows] = False
             gt_edges = (group_matrix >= 0)[off_diag].long()
             edge_pred_b = (edge_probs_valid > 0.5)[off_diag].long()
 

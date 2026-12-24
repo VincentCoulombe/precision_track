@@ -1,18 +1,3 @@
-"""Convert a PrecisionTrack COCO pose dataset into SLEAP ``.slp`` label files.
-
-``sleap-io`` reads COCO and writes ``.slp``, so this is a thin, honest conversion:
-one ``.slp`` per COCO split, keeping PrecisionTrack's own train/val boundary intact.
-
-That is the whole reason this file is short where ``dlc/coco2dlc.py`` is long. DLC has
-no writer in ``sleap-io``, so its converter had to build a ``CollectedData`` HDF5 by
-hand and record the split in a side-car JSON for ``train.py`` to re-impose through
-DLC's index-based API. Here the split *is* the two files.
-
-Example:
-    python coco2sleap.py ~/Documents/datasets/stripedmice/july_2026_640x640 \\
-        --name july_2026_640x640
-"""
-
 import argparse
 import json
 import os
@@ -56,19 +41,12 @@ def split_json(dataset_root: str, annotations_subdir: str, split: str) -> str:
 
 
 def load_split(json_path: str, images_root: str):
-    """Read one COCO split into a ``Labels``."""
     import sleap_io as sio
 
     return sio.load_coco(json_path, dataset_root=images_root)
 
 
 def drop_unusable(labels, keep_empty: bool) -> Dict[str, int]:
-    """Remove all-NaN instances and, unless asked otherwise, the frames left empty.
-
-    Mirrors the guard in ``dlc/coco2dlc.py``: an annotation whose every keypoint is
-    missing carries no signal but still counts as an instance, which inflates the
-    instance-per-frame statistics the architecture choice depends on.
-    """
     removed_instances, removed_frames = 0, 0
     for labeled_frame in labels.labeled_frames:
         usable = [i for i in labeled_frame.instances if not np.isnan(i.numpy()[:, :2]).all()]
@@ -84,7 +62,6 @@ def drop_unusable(labels, keep_empty: bool) -> Dict[str, int]:
 
 
 def identity_only(labels):
-    """A ``Labels`` restricted to frames where every instance is identified."""
     import sleap_io as sio
 
     frames = fully_identified_frames(labels)
@@ -123,11 +100,6 @@ def describe(split: str, coverage: Dict[str, int], dropped: Dict[str, int]) -> N
 
 
 def identity_warning(per_split: Dict[str, Dict]) -> Optional[str]:
-    """Explain, with counts, whether the ``multi_class_*`` heads are trainable.
-
-    Called here rather than only in ``train.py`` so the blocker surfaces at conversion
-    time, before anyone commits to a training run.
-    """
     trainable = {s: info["coverage"]["n_frames_all_tracked"] for s, info in per_split.items()}
     if not any(trainable.values()):
         return "No frame has every instance identified, so the multi_class_* heads cannot be trained on this dataset."

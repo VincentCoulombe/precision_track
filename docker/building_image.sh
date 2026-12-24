@@ -15,8 +15,8 @@ main() {
       --cuda)       mode="cuda" ;;
       --both)       mode="both" ;;
       --test) run_tests="yes" ;;
-      -h|--help)    usage; exit 0 ;;
-      *)            err "Unknown flag: $1"; usage; exit 2 ;;
+      -h|--help)    build_usage; exit 0 ;;
+      *)            err "Unknown flag: $1"; build_usage; exit 2 ;;
     esac
     shift
   done

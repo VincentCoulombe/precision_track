@@ -1,42 +1,14 @@
-"""Train a SLEAP pose-estimation model on a dataset built by ``coco2sleap.py``.
-
-Wraps ``sleap_nn.train`` (SLEAP 1.6's PyTorch backend) and handles the one thing that
-API leaves to the caller: **top-down setups are two models**, a centroid detector and a
-pose model that runs on its crops. Those are two independent training runs whose order
-matters at inference time, so this script trains them in sequence and records the order
-in ``model_group.json`` -- letting ``track.py`` accept a single ``--model`` argument
-whether the architecture needs one checkpoint or two.
-
-Every architecture SLEAP offers is selectable through ``--head-config``:
-
-    bottomup              confmaps + part-affinity fields, grouped after inference.
-                          The direct analogue of the maDLC baseline.
-    top-down              centroid  ->  centered_instance   (two models)
-    single_instance       one animal per frame, no grouping
-    multi_class_bottomup  bottomup plus a head that classifies identity
-    multi_class_topdown   centroid  ->  multi_class_topdown  (two models)
-
-The two ``multi_class_*`` heads learn identity from appearance, so they need every
-instance in a frame labelled with a consistent identity. That is checked before
-training starts rather than discovered from a useless model afterwards -- see
-``check_identity_support``.
-
-Example:
-    python train.py --dataset-dir datasets/july_2026_640x640 \\
-        --head-config bottomup --max-epochs 200 --batch-size 4
-"""
-
 import argparse
 import os
 import os.path as osp
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import hf_backbones
+import provenance
 from slp_io import MODEL_GROUP_FILE, identity_coverage, load_labels, write_model_group
 
 DEFAULT_MODELS_DIR = osp.join(osp.dirname(osp.abspath(__file__)), "models")
 
-# Which sleap_nn head config(s) each architecture needs, in the order that
-# ``predict()`` expects them in ``model_paths``.
 ARCHITECTURES: Dict[str, Tuple[str, ...]] = {
     "bottomup": ("bottomup",),
     "single_instance": ("single_instance",),
@@ -45,23 +17,24 @@ ARCHITECTURES: Dict[str, Tuple[str, ...]] = {
     "multi_class_topdown": ("centroid", "multi_class_topdown"),
 }
 
-# Heads that classify identity, and therefore need identity-labelled frames.
 IDENTITY_HEADS = ("multi_class_bottomup", "multi_class_topdown")
 
-# Heads that crop around a centroid and so honour --crop-size.
 CROPPING_HEADS = ("centered_instance", "multi_class_topdown")
 
-# Every head emits ``confmaps``; some emit a second *spatial* map under a different key.
-# ``multi_class_topdown``'s second part is ``class_vectors``, a globally-pooled vector head
-# whose stride means something else, so it is deliberately absent here.
 SECONDARY_MAP_PART = {"bottomup": "pafs", "multi_class_bottomup": "class_maps"}
 
 MIN_IDENTITY_FRAMES = 200
 
-# 1771 training frames / batch 8 = 221 steps, which clears sleap_nn's
-# ``min_train_steps_per_epoch`` floor of 200. Above batch 8 the step count falls below the
-# floor and sleap_nn pads the epoch by oversampling, so an "epoch" stops being one pass
-# over the data (model_trainer.py:1816-1822).
+IMAGENET_WEIGHTS = {
+    ("convnext", "tiny"): "ConvNeXt_Tiny_Weights",
+    ("convnext", "small"): "ConvNeXt_Small_Weights",
+    ("convnext", "base"): "ConvNeXt_Base_Weights",
+    ("convnext", "large"): "ConvNeXt_Large_Weights",
+    ("swint", "tiny"): "Swin_T_Weights",
+    ("swint", "small"): "Swin_S_Weights",
+    ("swint", "base"): "Swin_B_Weights",
+}
+
 MAX_HONEST_BATCH_SIZE = 8
 
 
@@ -75,7 +48,30 @@ def parse_args():
         "--backbone",
         default="unet_medium_rf",
         help="Backbone passed to sleap_nn.train, e.g. unet, unet_medium_rf, unet_large_rf, convnext, swint. "
-        "Defaults to unet_medium_rf, which is what sleap_nn's own ConfigGenerator recommends for this dataset.",
+        "Defaults to unet_medium_rf.",
+    )
+    encoders = parser.add_argument_group("encoder initialisation")
+    encoders.add_argument(
+        "--encoder-weights",
+        choices=["none", "imagenet"],
+        default="none",
+        help="Initialise a convnext/swint encoder from torchvision's ImageNet weights. Defaults to none (sleap_nn's default: "
+        "random init). UNet has no pretrained weights; the 'pretrained' family is controlled by --pretrained-*.",
+    )
+    encoders.add_argument(
+        "--pretrained-model",
+        default=None,
+        help="Model id for --backbone pretrained: a HuggingFace AutoBackbone id (e.g. facebook/convnextv2-nano-22k-224) or "
+        f"'{hf_backbones.PREFIX}<timm name>' for timm encoders (e.g. {hf_backbones.PREFIX}efficientnet_b0.ra_in1k).",
+    )
+    encoders.add_argument("--pretrained-revision", default=None, help="HuggingFace revision (commit sha) to pin for --backbone pretrained.")
+    encoders.add_argument("--pretrained-random-init", action="store_true", help="Build the 'pretrained' encoder without loading its weights.")
+    encoders.add_argument("--pretrained-freeze", action="store_true", help="Freeze the 'pretrained' encoder; only the decoder and heads train.")
+    encoders.add_argument(
+        "--init-backbone",
+        default=None,
+        help="Transfer learning: a trained model's best.ckpt whose backbone (encoder + decoder) weights initialise this model; "
+        "the head layers start from scratch (sleap_nn's pretrained_backbone_weights). Requires the same backbone settings.",
     )
     parser.add_argument("--max-epochs", type=int, default=200, help="Training epochs. Defaults to 200.")
     parser.add_argument(
@@ -132,7 +128,7 @@ def parse_args():
         "--data-pipeline-fw",
         choices=["torch_dataset", "torch_dataset_cache_img_memory", "torch_dataset_cache_img_disk"],
         default="torch_dataset_cache_img_memory",
-        help="Image caching strategy. Defaults to caching decoded images in RAM (~2.2 GB for this dataset).",
+        help="Image caching strategy. Defaults to caching decoded images in RAM.",
     )
     pipeline.add_argument("--cache-img-path", default=None, help="Where torch_dataset_cache_img_disk writes its cache. Defaults to the run directory.")
     parser.add_argument("--models-dir", default=DEFAULT_MODELS_DIR, help=f"Where run directories are created. Defaults to {DEFAULT_MODELS_DIR}.")
@@ -152,12 +148,6 @@ def parse_args():
 
 
 def resolve_labels(args) -> Tuple[str, str]:
-    """Locate the train/val ``.slp`` pair, preferring the identity-only files when needed.
-
-    A ``multi_class_*`` head trained on the full split would see mostly unidentified
-    instances, so when ``coco2sleap.py --require-identity`` has produced
-    ``train_id.slp``/``val_id.slp`` those are used instead.
-    """
     if args.train_slp and args.val_slp:
         return osp.abspath(osp.expanduser(args.train_slp)), osp.abspath(osp.expanduser(args.val_slp))
     if not args.dataset_dir:
@@ -180,14 +170,6 @@ def resolve_labels(args) -> Tuple[str, str]:
 
 
 def check_identity_support(head_configs: Sequence[str], train_slp: str, val_slp: str, allow_thin: bool) -> None:
-    """Refuse a multi-class run whose identity labels cannot support it.
-
-    SLEAP's identity heads classify each instance into one of the project's tracks, so a
-    frame containing an unlabelled animal actively teaches the head that the animal
-    belongs to no class. Training regardless produces a model that looks trained and
-    tracks worse than no identity head at all, which is why this blocks rather than
-    warns.
-    """
     if not any(head in IDENTITY_HEADS for head in head_configs):
         return
 
@@ -221,14 +203,6 @@ def check_identity_support(head_configs: Sequence[str], train_slp: str, val_slp:
 
 
 def build_head_configs(head_config: str, args) -> Dict:
-    """Build the ``head_configs`` **dict** so the output strides can be set.
-
-    Passing ``head_configs`` as a bare string makes sleap_nn use ``output_stride: 1``,
-    which means ``generate_confmaps``/``generate_pafs`` build full-resolution target
-    tensors -- 12x640x640 plus 22x640x640 floats -- on the CPU for every single sample.
-    Measured, that pins the dataloader at 100% CPU with the GPU at 1% and costs ~21
-    minutes an epoch. Coarser strides are the single biggest lever on training time.
-    """
     confmaps: Dict = {"output_stride": args.confmap_stride}
     if args.sigma is not None:
         confmaps["sigma"] = args.sigma
@@ -247,18 +221,7 @@ def build_head_configs(head_config: str, args) -> Dict:
     return {head_config: parts}
 
 
-def build_backbone_config(backbone: str, output_stride: int) -> Dict:
-    """Reproduce a named backbone variant as a dict, overriding only its output stride.
-
-    sleap_nn resolves a backbone dict with ``UNetConfig(**d)``, which *replaces* rather
-    than merges -- so a bare ``{"unet": {"output_stride": 2}}`` would silently drop
-    ``unet_medium_rf``'s ``filters_rate=2`` and train a different architecture than asked
-    for. Rebuilding from sleap_nn's own resolved variant keeps every other parameter and
-    avoids duplicating its variant table here.
-
-    ``in_channels`` is left as-is: ``model_trainer`` overwrites it from the real image
-    channel count (model_trainer.py:898).
-    """
+def build_backbone_config(backbone: str, output_stride: int, args=None) -> Dict:
     import attrs
     from sleap_nn.config.get_config import get_backbone_config
 
@@ -270,12 +233,31 @@ def build_backbone_config(backbone: str, output_stride: int) -> Dict:
         params = attrs.asdict(sub)
         if "output_stride" in params:
             params["output_stride"] = output_stride
+        if args is None:
+            return {family: params}
+
+        if family in ("convnext", "swint") and args.encoder_weights == "imagenet":
+            key = (family, params.get("model_type"))
+            if key not in IMAGENET_WEIGHTS:
+                raise SystemExit(f"No ImageNet weights known for {family} '{params.get('model_type')}'.")
+            params["pre_trained_weights"] = IMAGENET_WEIGHTS[key]
+        elif family == "unet" and args.encoder_weights == "imagenet":
+            raise SystemExit("UNet has no pretrained weights; drop --encoder-weights imagenet.")
+
+        if family == "pretrained":
+            if not args.pretrained_model:
+                raise SystemExit("--backbone pretrained needs --pretrained-model.")
+            params["model_name"] = args.pretrained_model
+            params["revision"] = args.pretrained_revision
+            params["weights"] = not args.pretrained_random_init
+            params["freeze"] = args.pretrained_freeze
+        elif args.pretrained_model:
+            raise SystemExit(f"--pretrained-model only applies to --backbone pretrained, not {backbone}.")
         return {family: params}
     raise SystemExit(f"Could not resolve the backbone '{backbone}' into a family config.")
 
 
 def check_batch_size(batch_size: int, n_train_frames: int) -> None:
-    """Warn when the batch size makes an "epoch" stop meaning one pass over the data."""
     steps = n_train_frames // max(batch_size, 1)
     if steps < 200:
         print(
@@ -287,20 +269,20 @@ def check_batch_size(batch_size: int, n_train_frames: int) -> None:
 
 
 def train_one(head_config: str, run_name: str, train_slp: str, val_slp: str, args) -> str:
-    """Run one ``sleap_nn.train`` and return the directory holding its checkpoint."""
-    # ``train`` is not re-exported on the ``sleap_nn`` package (only ``predict``,
-    # ``Predictor``, ``load_models`` and ``load_metrics`` are), so import the module.
     from sleap_nn.train import train as sleap_nn_train
 
+    hf_backbones.install()
     models_dir = osp.abspath(osp.expanduser(args.models_dir))
     os.makedirs(models_dir, exist_ok=True)
 
     backbone_stride = args.backbone_output_stride or args.confmap_stride
+    head_cfg = build_head_configs(head_config, args)
+    backbone_cfg = build_backbone_config(args.backbone, backbone_stride, args)
     kwargs = dict(
         train_labels_path=[train_slp],
         val_labels_path=[val_slp],
-        head_configs=build_head_configs(head_config, args),
-        backbone_config=build_backbone_config(args.backbone, backbone_stride),
+        head_configs=head_cfg,
+        backbone_config=backbone_cfg,
         max_epochs=args.max_epochs,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
@@ -309,13 +291,13 @@ def train_one(head_config: str, run_name: str, train_slp: str, val_slp: str, arg
         scale=args.scale,
         seed=args.seed,
         data_pipeline_fw=args.data_pipeline_fw,
-        # sleap_nn defaults save_ckpt to False, which trains a model and then throws it
-        # away. Without this there is nothing for track.py to load.
         save_ckpt=True,
         ckpt_dir=models_dir,
         run_name=run_name,
         use_augmentations_train=not args.no_augmentation,
     )
+    if args.init_backbone:
+        kwargs["pretrained_backbone_weights"] = osp.abspath(osp.expanduser(args.init_backbone))
     if args.cache_img_path:
         kwargs["cache_img_path"] = osp.abspath(osp.expanduser(args.cache_img_path))
     if args.crop_size is not None and head_config in CROPPING_HEADS:
@@ -326,16 +308,24 @@ def train_one(head_config: str, run_name: str, train_slp: str, val_slp: str, arg
         kwargs["test_file_path"] = val_slp
 
     print(f"\n=== Training '{head_config}' -> {osp.join(models_dir, run_name)} ===")
-    sleap_nn_train(**kwargs)
+    with provenance.stage_timer() as timer:
+        sleap_nn_train(**kwargs)
 
     model_dir = osp.join(models_dir, run_name)
     if not osp.isdir(model_dir):
         raise SystemExit(f"Training finished but {model_dir} does not exist; sleap_nn may have chosen another run name.")
+    provenance.record_stage(
+        model_dir,
+        "train",
+        params=dict(cli=vars(args), head_config=head_config, sleap_nn_train_kwargs=kwargs),
+        inputs=[train_slp, val_slp],
+        outputs=[osp.join(model_dir, name) for name in ("best.ckpt", "training_config.yaml", "initial_config.yaml")],
+        wall_time_s=timer["seconds"],
+    )
     return model_dir
 
 
 def report_artifacts(model_dirs: Sequence[str]) -> List[str]:
-    """Warn about any run directory missing the files inference needs."""
     incomplete = []
     for model_dir in model_dirs:
         missing = [name for name in ("best.ckpt", "training_config.yaml") if not osp.isfile(osp.join(model_dir, name))]
@@ -361,8 +351,6 @@ def main(args):
 
     model_dirs = []
     for head_config in head_configs:
-        # One model keeps the run name as-is; a two-model setup suffixes each stage so
-        # both live under the same recognizable prefix.
         run_name = base_run_name if len(head_configs) == 1 else f"{base_run_name}_{head_config}"
         model_dirs.append(train_one(head_config, run_name, train_slp, val_slp, args))
 
