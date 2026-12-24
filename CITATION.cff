@@ -55,3 +55,70 @@ preferred-citation:
       given-names: Benoit
     - family-names: Labonté
       given-names: Benoit
+references:
+  - type: dataset
+    title: "MICE: a dataset for multi-animal pose estimation, tracking and action recognition in group-housed mice"
+    doi: "10.5281/zenodo.25613432"
+    license: MIT
+    authors:
+      - family-names: Coulombe
+        given-names: Vincent
+      - family-names: Monfared
+        given-names: Mohamad Sadegh
+      - family-names: Aghel
+        given-names: Khadijeh
+      - family-names: Leboulleux
+        given-names: Quentin
+      - family-names: Peralta
+        given-names: Modesto R.
+        name-suffix: III
+      - family-names: Blanchet
+        given-names: F. G.
+      - family-names: Gosselin
+        given-names: Benoit
+      - family-names: Labonté
+        given-names: Benoit
+  - type: dataset
+    title: "CalMS21-Detected: CalMS21 Task 1 with detector-derived poses"
+    doi: "10.5281/zenodo.25613434"
+    license: CC-BY-4.0
+    authors:
+      - family-names: Coulombe
+        given-names: Vincent
+      - family-names: Monfared
+        given-names: Mohamad Sadegh
+      - family-names: Aghel
+        given-names: Khadijeh
+      - family-names: Leboulleux
+        given-names: Quentin
+      - family-names: Peralta
+        given-names: Modesto R.
+        name-suffix: III
+      - family-names: Blanchet
+        given-names: F. G.
+      - family-names: Gosselin
+        given-names: Benoit
+      - family-names: Labonté
+        given-names: Benoit
+  - type: software
+    title: "PrecisionTrack: model weights for the MICE dataset"
+    doi: "10.5281/zenodo.25613436"
+    license: GPL-3.0-only
+    authors:
+      - family-names: Coulombe
+        given-names: Vincent
+      - family-names: Monfared
+        given-names: Mohamad Sadegh
+      - family-names: Aghel
+        given-names: Khadijeh
+      - family-names: Leboulleux
+        given-names: Quentin
+      - family-names: Peralta
+        given-names: Modesto R.
+        name-suffix: III
+      - family-names: Blanchet
+        given-names: F. G.
+      - family-names: Gosselin
+        given-names: Benoit
+      - family-names: Labonté
+        given-names: Benoit

@@ -653,6 +653,14 @@ Many of our implementations take root from publicly available work. We thank aut
 - [NanoGPT](https://github.com/karpathy/nanoGPT)
 - [Supervision](https://github.com/roboflow/supervision)
 
+## Datasets and pretrained weights (Zenodo)
+
+| Record           | Content                                                                                   | Licence   | DOI                                                                |
+| ---------------- | ----------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------ |
+| MICE             | Pose-estimation images, a 20-mouse tracking video and annotated action-recognition videos | MIT       | [10.5281/zenodo.25613432](https://doi.org/10.5281/zenodo.25613432) |
+| CalMS21-Detected | CalMS21 Task 1 with poses from a PrecisionTrack detector                                  | CC BY 4.0 | [10.5281/zenodo.25613434](https://doi.org/10.5281/zenodo.25613434) |
+| Weights          | Trained PrecisionTrack weights for mice (detection, MART, G-MART)                         | GPL-3.0   | [10.5281/zenodo.25613436](https://doi.org/10.5281/zenodo.25613436) |
+
 ## Citation
 
 If you find this project useful in your research, please consider citing:
